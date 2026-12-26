@@ -50,12 +50,12 @@
 #include "launch/LaunchTask.h"
 #include "launch/TaskStepWrapper.h"
 #include "launch/steps/CheckJava.h"
+#include "launch/steps/LaunchCommand.h"
 #include "launch/steps/LookupServerAddress.h"
-#include "launch/steps/PostLaunchCommand.h"
-#include "launch/steps/PreLaunchCommand.h"
 #include "launch/steps/QuitAfterGameStop.h"
 #include "launch/steps/TextPrint.h"
 
+#include "minecraft/auth/AccountList.h"
 #include "minecraft/launch/AutoInstallJava.h"
 #include "minecraft/launch/ClaimAccount.h"
 #include "minecraft/launch/CreateGameFolders.h"
@@ -78,10 +78,12 @@
 
 #include "icons/IconList.h"
 
+#include "mod/Mod.h"
 #include "mod/ModFolderModel.h"
 #include "mod/ResourcePackFolderModel.h"
 #include "mod/ShaderPackFolderModel.h"
 #include "mod/TexturePackFolderModel.h"
+#include "mod/DataPackFolderModel.h"
 
 #include "WorldList.h"
 
@@ -96,6 +98,7 @@
 #include <QScreen>
 #include <QStandardPaths>
 #include <QWindow>
+#include <memory>
 
 #ifdef Q_OS_LINUX
 #include "LibraryUtils.h"
@@ -137,11 +140,14 @@
             for (int i = 0; i + 1 < envList.size(); i += 2) {
                 env.insert(envList[i], envList[i + 1]);
             }
-            return true;
+            break;
         }
     }
-#endif
+
+    return true;
+#else
     return false;
+#endif
 }
 
 // all of this because keeping things compatible with deprecated old settings
@@ -167,7 +173,7 @@ class OrSetting : public Setting {
 MinecraftInstance::MinecraftInstance(SettingsObject* globalSettings, std::unique_ptr<SettingsObject> settings, const QString& rootDir)
     : BaseInstance(globalSettings, std::move(settings), rootDir)
 {
-    m_components.reset(new PackProfile(this));
+    m_components = std::make_unique<PackProfile>(this);
 }
 
 MinecraftInstance::~MinecraftInstance() {}
@@ -186,6 +192,8 @@ void MinecraftInstance::loadSpecificSettings()
     auto locationOverride = m_settings->registerSetting("OverrideJavaLocation", false);
     auto argsOverride = m_settings->registerSetting("OverrideJavaArgs", false);
     m_settings->registerSetting("AutomaticJava", false);
+    m_settings->registerSetting("UseLatestMinecraftVersion", false);
+    m_settings->registerSetting("UseLatestMinecraftVersionType", "release");
 
     if (auto global_settings = globalSettings()) {
         m_settings->registerOverride(global_settings->getSetting("JavaPath"), locationOverride);
@@ -209,7 +217,6 @@ void MinecraftInstance::loadSpecificSettings()
         auto memorySetting = m_settings->registerSetting("OverrideMemory", false);
         m_settings->registerOverride(global_settings->getSetting("MinMemAlloc"), memorySetting);
         m_settings->registerOverride(global_settings->getSetting("MaxMemAlloc"), memorySetting);
-        m_settings->registerOverride(global_settings->getSetting("PermGen"), memorySetting);
         m_settings->registerOverride(global_settings->getSetting("LowMemWarning"), memorySetting);
 
         // Native library workarounds
@@ -318,6 +325,22 @@ void MinecraftInstance::populateLaunchMenu(QMenu* menu)
     connect(normalLaunchOffline, &QAction::triggered, this, [this] { APPLICATION->launch(this, LaunchMode::Offline); });
     connect(normalLaunchDemo, &QAction::triggered, this, [this] { APPLICATION->launch(this, LaunchMode::Demo); });
 
+    auto accounts = APPLICATION->accounts();
+    if (accounts->count() > 1) {
+        QMenu* launchAsMenu = menu->addMenu(tr("Launch &As"));
+        for (int i = 0; i < accounts->count(); i++) {
+            MinecraftAccountPtr account = accounts->at(i);
+            QAction* action = launchAsMenu->addAction(account->displayName());
+            if (auto face = account->getFace(); !face.isNull()) {
+                action->setIcon(face);
+            } else {
+                action->setIcon(QIcon::fromTheme("noaccount"));
+            }
+            connect(action, &QAction::triggered, this,
+                    [this, account] { APPLICATION->launch(this, LaunchMode::Normal, nullptr, account); });
+        }
+    }
+
     QString profilersTitle = tr("Profilers");
     menu->addSeparator()->setText(profilersTitle);
 
@@ -393,11 +416,6 @@ QString MinecraftInstance::modsRoot() const
     return FS::PathCombine(gameRoot(), "mods");
 }
 
-QString MinecraftInstance::modsCacheLocation() const
-{
-    return FS::PathCombine(instanceRoot(), "mods.cache");
-}
-
 QString MinecraftInstance::coreModsDir() const
 {
     return FS::PathCombine(gameRoot(), "coremods");
@@ -463,11 +481,6 @@ QDir MinecraftInstance::jarmodsPath() const
     return QDir(jarModsDir());
 }
 
-QDir MinecraftInstance::versionsPath() const
-{
-    return QDir::current().absoluteFilePath("versions");
-}
-
 QStringList MinecraftInstance::getClassPath()
 {
     QStringList jars, nativeJars;
@@ -500,7 +513,7 @@ static QString replaceTokensIn(const QString& text, const QMap<QString, QString>
     int lastCapturedEnd = 0;
     while (i.hasNext()) {
         QRegularExpressionMatch match = i.next();
-        result.append(text.mid(lastCapturedEnd, match.capturedStart()));
+        result.append(text.mid(lastCapturedEnd, match.capturedStart() - lastCapturedEnd));
         QString key = match.captured(1);
         auto iter = with.find(key);
         if (iter != with.end()) {
@@ -580,20 +593,18 @@ QStringList MinecraftInstance::javaArguments()
 {
     QStringList args;
 
-    args << "-Duser.language=en";
-
     // custom args go first. we want to override them if we have our own here.
     args.append(extraArguments());
 
     // OSX dock icon and name
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
     args << "-Xdock:icon=icon.png";
     args << QString("-Xdock:name=\"%1\"").arg(windowTitle());
 #endif
     auto traits_ = traits();
     // HACK: fix issues on macOS with 1.13 snapshots
     // NOTE: Oracle Java option. if there are alternate jvm implementations, this would be the place to customize this for them
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
     if (traits_.contains("FirstThreadOnMacOS")) {
         args << QString("-XstartOnFirstThread");
     }
@@ -626,15 +637,7 @@ QStringList MinecraftInstance::javaArguments()
         args << QString("-Xmx%1m").arg(min);
     }
 
-    // No PermGen in newer java.
     JavaVersion javaVersion = getJavaVersion();
-    if (javaVersion.requiresPermGen()) {
-        auto permgen = settings()->get("PermGen").toInt();
-        if (permgen != 64) {
-            args << QString("-XX:PermSize=%1m").arg(permgen);
-        }
-    }
-
     if (javaVersion.isModular() && shouldApplyOnlineFixes())
         // allow reflective access to java.net - required by the skin fix
         args << "--add-opens" << "java.base/java.net=ALL-UNNAMED";
@@ -921,20 +924,15 @@ QStringList MinecraftInstance::verboseDescription(AuthSessionPtr session, Minecr
             out << QString("%1:").arg(label);
             auto modList = model.allMods();
             std::sort(modList.begin(), modList.end(), [](auto a, auto b) {
-                auto aName = a->fileinfo().completeBaseName();
-                auto bName = b->fileinfo().completeBaseName();
+                auto aName = a->fileinfo().fileName();
+                auto bName = b->fileinfo().fileName();
                 return aName.localeAwareCompare(bName) < 0;
             });
             for (auto mod : modList) {
-                if (mod->type() == ResourceType::FOLDER) {
-                    out << u8"  [🖿] " + mod->fileinfo().completeBaseName() + " (folder)";
-                    continue;
-                }
-
                 if (mod->enabled()) {
-                    out << u8"  [✔] " + mod->fileinfo().completeBaseName();
+                    out << u8"  [✔] " + mod->fileinfo().fileName();
                 } else {
-                    out << u8"  [✘] " + mod->fileinfo().completeBaseName() + " (disabled)";
+                    out << u8"  [✘] " + mod->fileinfo().fileName() + " (disabled)";
                 }
             }
             out << emptyLine;
@@ -1076,6 +1074,12 @@ QMap<QString, QString> MinecraftInstance::makeProfileVarMapping(std::shared_ptr<
 
     result["library_directory"] = APPLICATION->metacache()->getBasePath("libraries");
 
+#ifdef Q_OS_WIN
+    result["classpath_separator"] = ";";
+#else
+    result["classpath_separator"] = ":";
+#endif
+
     return result;
 }
 
@@ -1094,7 +1098,9 @@ QString MinecraftInstance::getStatusbarDescription()
     QString mcVersion = m_components->getComponentVersion("net.minecraft");
     if (mcVersion.isEmpty()) {
         // Load component info if needed
-        m_components->reload(Net::Mode::Offline);
+        if (auto res = m_components->reload(Net::Mode::Offline); !res) {
+            qWarning() << "Failed to reload components:" << res.error();
+        }
         mcVersion = m_components->getComponentVersion("net.minecraft");
     }
 
@@ -1173,6 +1179,13 @@ LaunchTask* MinecraftInstance::createLaunchTask(AuthSessionPtr session, Minecraf
         process->appendStep(step);
     }
 
+    // run pre-load command if that's needed, before the metadata is loaded
+    if (!getPreLoadCommand().isEmpty()) {
+        auto step = makeShared<LaunchCommand>(pptr, getPreLoadCommand(), tr("Pre-Load"));
+        step->setWorkingDirectory(gameRoot());
+        process->appendStep(step);
+    }
+
     // load meta
     {
         auto mode = session->launchMode != LaunchMode::Offline ? Net::Mode::Online : Net::Mode::Offline;
@@ -1185,13 +1198,6 @@ LaunchTask* MinecraftInstance::createLaunchTask(AuthSessionPtr session, Minecraf
         process->appendStep(makeShared<CheckJava>(pptr));
         // verify that minimum Java requirements are met
         process->appendStep(makeShared<VerifyJavaInstall>(pptr));
-    }
-
-    // run pre-launch command if that's needed
-    if (getPreLaunchCommand().size()) {
-        auto step = makeShared<PreLaunchCommand>(pptr);
-        step->setWorkingDirectory(gameRoot());
-        process->appendStep(step);
     }
 
     // if we aren't in offline mode
@@ -1219,6 +1225,13 @@ LaunchTask* MinecraftInstance::createLaunchTask(AuthSessionPtr session, Minecraf
         process->appendStep(makeShared<EnsureAvailableMemory>(pptr, this));
     }
 
+    // run pre-launch command if that's needed
+    if (!getPreLaunchCommand().isEmpty()) {
+        auto step = makeShared<LaunchCommand>(pptr, getPreLaunchCommand(), tr("Pre-Launch"));
+        step->setWorkingDirectory(gameRoot());
+        process->appendStep(step);
+    }
+
     // print some instance info here...
     {
         process->appendStep(makeShared<PrintInstanceInfo>(pptr, session, targetToJoin));
@@ -1244,8 +1257,8 @@ LaunchTask* MinecraftInstance::createLaunchTask(AuthSessionPtr session, Minecraf
     }
 
     // run post-exit command if that's needed
-    if (getPostExitCommand().size()) {
-        auto step = makeShared<PostLaunchCommand>(pptr);
+    if (!getPostExitCommand().isEmpty()) {
+        auto step = makeShared<LaunchCommand>(pptr, getPostExitCommand(), tr("Post-Launch"));
         step->setWorkingDirectory(gameRoot());
         process->appendStep(step);
     }
@@ -1269,7 +1282,7 @@ ModFolderModel* MinecraftInstance::loaderModList()
 {
     if (!m_loader_mod_list) {
         bool is_indexed = !APPLICATION->settings()->get("ModMetadataDisabled").toBool();
-        m_loader_mod_list.reset(new ModFolderModel(modsRoot(), this, is_indexed, true));
+        m_loader_mod_list.reset(new ModFolderModel(modsRoot(), this, is_indexed, true, "mods"));
     }
     return m_loader_mod_list.get();
 }
@@ -1278,7 +1291,7 @@ ModFolderModel* MinecraftInstance::coreModList()
 {
     if (!m_core_mod_list) {
         bool is_indexed = !APPLICATION->settings()->get("ModMetadataDisabled").toBool();
-        m_core_mod_list.reset(new ModFolderModel(coreModsDir(), this, is_indexed, true));
+        m_core_mod_list.reset(new ModFolderModel(coreModsDir(), this, is_indexed, true, "coremods"));
     }
     return m_core_mod_list.get();
 }
@@ -1287,7 +1300,7 @@ ModFolderModel* MinecraftInstance::nilModList()
 {
     if (!m_nil_mod_list) {
         bool is_indexed = !APPLICATION->settings()->get("ModMetadataDisabled").toBool();
-        m_nil_mod_list.reset(new ModFolderModel(nilModsDir(), this, is_indexed, false));
+        m_nil_mod_list.reset(new ModFolderModel(nilModsDir(), this, is_indexed, false, "nilmods"));
     }
     return m_nil_mod_list.get();
 }

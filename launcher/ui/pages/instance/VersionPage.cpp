@@ -66,7 +66,6 @@
 #include "ui/GuiUtil.h"
 
 #include "DesktopServices.h"
-#include "Exception.h"
 #include "icons/IconList.h"
 #include "minecraft/PackProfile.h"
 #include "minecraft/auth/AccountList.h"
@@ -74,16 +73,16 @@
 #include "meta/Index.h"
 #include "meta/VersionList.h"
 
+namespace {
 class IconProxy : public QIdentityProxyModel {
     Q_OBJECT
    public:
-    IconProxy(QWidget* parentWidget) : QIdentityProxyModel(parentWidget)
+    explicit IconProxy(QWidget* parentWidget) : QIdentityProxyModel(parentWidget), m_parentWidget(parentWidget)
     {
         connect(parentWidget, &QObject::destroyed, this, &IconProxy::widgetGone);
-        m_parentWidget = parentWidget;
     }
 
-    virtual QVariant data(const QModelIndex& proxyIndex, int role = Qt::DisplayRole) const override
+    QVariant data(const QModelIndex& proxyIndex, int role = Qt::DisplayRole) const override
     {
         QVariant var = QIdentityProxyModel::data(proxyIndex, role);
         int column = proxyIndex.column();
@@ -92,7 +91,8 @@ class IconProxy : public QIdentityProxyModel {
                 auto string = var.toString();
                 if (string == "warning") {
                     return QIcon::fromTheme("status-yellow");
-                } else if (string == "error") {
+                }
+                if (string == "error") {
                     return QIcon::fromTheme("status-bad");
                 }
             }
@@ -106,6 +106,7 @@ class IconProxy : public QIdentityProxyModel {
    private:
     QWidget* m_parentWidget = nullptr;
 };
+}  // namespace
 
 QIcon VersionPage::icon() const
 {
@@ -121,18 +122,6 @@ void VersionPage::retranslate()
     ui->retranslateUi(this);
 }
 
-void VersionPage::openedImpl()
-{
-    auto const setting_name = QString("WideBarVisibility_%1").arg(id());
-    m_wide_bar_setting = APPLICATION->settings()->getOrRegisterSetting(setting_name);
-
-    ui->toolBar->setVisibilityState(QByteArray::fromBase64(m_wide_bar_setting->get().toString().toUtf8()));
-}
-void VersionPage::closedImpl()
-{
-    m_wide_bar_setting->set(QString::fromUtf8(ui->toolBar->getVisibilityState().toBase64()));
-}
-
 QMenu* VersionPage::createPopupMenu()
 {
     QMenu* filteredMenu = QMainWindow::createPopupMenu();
@@ -140,7 +129,8 @@ QMenu* VersionPage::createPopupMenu()
     return filteredMenu;
 }
 
-VersionPage::VersionPage(MinecraftInstance* inst, QWidget* parent) : QMainWindow(parent), ui(new Ui::VersionPage), m_inst(inst)
+VersionPage::VersionPage(MinecraftInstance* inst, QWidget* parent)
+    : QMainWindow(parent), ui(new Ui::VersionPage), m_filterModel(new QSortFilterProxyModel(this)), m_inst(inst)
 {
     ui->setupUi(this);
 
@@ -150,10 +140,9 @@ VersionPage::VersionPage(MinecraftInstance* inst, QWidget* parent) : QMainWindow
 
     reloadPackProfile();
 
-    auto proxy = new IconProxy(ui->packageView);
+    auto* proxy = new IconProxy(ui->packageView);
     proxy->setSourceModel(m_profile);
 
-    m_filterModel = new QSortFilterProxyModel(this);
     m_filterModel->setDynamicSortFilter(true);
     m_filterModel->setFilterCaseSensitivity(Qt::CaseInsensitive);
     m_filterModel->setSortCaseSensitivity(Qt::CaseInsensitive);
@@ -161,17 +150,17 @@ VersionPage::VersionPage(MinecraftInstance* inst, QWidget* parent) : QMainWindow
     m_filterModel->setFilterKeyColumn(-1);
 
     ui->packageView->setModel(m_filterModel);
-    ui->packageView->installEventFilter(this);
-    ui->packageView->setSelectionMode(QAbstractItemView::SingleSelection);
     ui->packageView->setContextMenuPolicy(Qt::CustomContextMenu);
+    ui->packageView->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+    ui->packageView->addAction(ui->actionRemove);
 
-    auto smodel = ui->packageView->selectionModel();
+    auto* smodel = ui->packageView->selectionModel();
     connect(smodel, &QItemSelectionModel::currentChanged, this, &VersionPage::versionCurrent);
     connect(smodel, &QItemSelectionModel::currentChanged, this, &VersionPage::packageCurrent);
     connect(m_profile, &PackProfile::minecraftChanged, this, &VersionPage::updateVersionControls);
     updateVersionControls();
     preselect(0);
-    connect(ui->packageView, &ModListView::customContextMenuRequested, this, &VersionPage::showContextMenu);
+    connect(ui->packageView, &QWidget::customContextMenuRequested, this, &VersionPage::showContextMenu);
     connect(ui->packageView, &QAbstractItemView::activated, this, [this](const QModelIndex& index) {
         auto component = m_profile->getComponent(index.row());
         component->setEnabled(!component->isEnabled());
@@ -186,7 +175,7 @@ VersionPage::~VersionPage()
 
 void VersionPage::showContextMenu(const QPoint& pos)
 {
-    auto menu = ui->toolBar->createContextMenu(this, tr("Context menu"));
+    auto* menu = ui->toolBar->createContextMenu(this, tr("Context menu"));
     menu->exec(ui->packageView->mapToGlobal(pos));
     delete menu;
 }
@@ -213,9 +202,9 @@ void VersionPage::packageCurrent(const QModelIndex& current, [[maybe_unused]] co
             return;
     }
 
-    auto& problems = patch->getProblems();
+    const auto& problems = patch->getProblems();
     QString problemOut;
-    for (auto& problem : problems) {
+    for (const auto& problem : problems) {
         if (problem.m_severity == ProblemSeverity::Error) {
             problemOut += tr("Error: ");
         } else if (problem.m_severity == ProblemSeverity::Warning) {
@@ -234,13 +223,14 @@ void VersionPage::updateVersionControls()
 
 void VersionPage::updateButtons(int row)
 {
-    if (row == -1)
+    if (row == -1) {
         row = currentRow();
+    }
     auto patch = m_profile->getComponent(row);
     ui->actionRemove->setEnabled(patch && patch->isRemovable());
     ui->actionMove_down->setEnabled(patch && patch->isMoveable());
     ui->actionMove_up->setEnabled(patch && patch->isMoveable());
-    ui->actionChange_version->setEnabled(patch && patch->isVersionChangeable(false));
+    ui->actionChange_version->setEnabled(patch && patch->isVersionChangeable());
     ui->actionEdit->setEnabled(patch && patch->isCustom());
     ui->actionCustomize->setEnabled(patch && patch->isCustomizable());
     ui->actionRevert->setEnabled(patch && patch->isRevertible());
@@ -248,19 +238,11 @@ void VersionPage::updateButtons(int row)
 
 bool VersionPage::reloadPackProfile()
 {
-    try {
-        auto result = m_profile->reload(Net::Mode::Online);
-        if (!result) {
-            QMessageBox::critical(this, tr("Error"), result.error);
-        }
-        return result;
-    } catch (const Exception& e) {
-        QMessageBox::critical(this, tr("Error"), e.cause());
-        return false;
-    } catch (...) {
-        QMessageBox::critical(this, tr("Error"), tr("Couldn't load the instance profile."));
-        return false;
+    auto result = m_profile->reload(Net::Mode::Online);
+    if (!result) {
+        QMessageBox::critical(this, tr("Error"), result.error());
     }
+    return result.has_value();
 }
 
 void VersionPage::on_actionReload_triggered()
@@ -285,8 +267,9 @@ void VersionPage::on_actionRemove_triggered()
                                                      QMessageBox::Warning, QMessageBox::Yes | QMessageBox::No, QMessageBox::No)
                             ->exec();
 
-        if (response != QMessageBox::Yes)
+        if (response != QMessageBox::Yes) {
             return;
+        }
     }
     // FIXME: use actual model, not reloading.
     if (!m_profile->remove(index)) {
@@ -299,7 +282,7 @@ void VersionPage::on_actionRemove_triggered()
 
 void VersionPage::on_actionAdd_to_Minecraft_jar_triggered()
 {
-    auto list = GuiUtil::BrowseForFiles("jarmod", tr("Select jar mods"), tr("Minecraft.jar mods") + " (*.zip *.jar)",
+    auto list = GuiUtil::browseForFiles("jarmod", tr("Select jar mods"), tr("Minecraft.jar mods") + " (*.zip *.jar)",
                                         APPLICATION->settings()->get("CentralModsDir").toString(), this->parentWidget());
     if (!list.empty()) {
         m_profile->installJarMods(list);
@@ -309,7 +292,7 @@ void VersionPage::on_actionAdd_to_Minecraft_jar_triggered()
 
 void VersionPage::on_actionReplace_Minecraft_jar_triggered()
 {
-    auto jarPath = GuiUtil::BrowseForFile("jar", tr("Select jar"), tr("Minecraft.jar replacement") + " (*.jar)",
+    auto jarPath = GuiUtil::browseForFile("jar", tr("Select jar"), tr("Minecraft.jar replacement") + " (*.jar)",
                                           APPLICATION->settings()->get("CentralModsDir").toString(), this->parentWidget());
     if (!jarPath.isEmpty()) {
         m_profile->installCustomJar(jarPath);
@@ -319,7 +302,7 @@ void VersionPage::on_actionReplace_Minecraft_jar_triggered()
 
 void VersionPage::on_actionImport_Components_triggered()
 {
-    QStringList list = GuiUtil::BrowseForFiles("component", tr("Select components"), tr("Components") + " (*.json)",
+    QStringList list = GuiUtil::browseForFiles("component", tr("Select components"), tr("Components") + " (*.json)",
                                                APPLICATION->settings()->get("CentralModsDir").toString(), this->parentWidget());
 
     if (!list.isEmpty()) {
@@ -334,32 +317,25 @@ void VersionPage::on_actionImport_Components_triggered()
 
 void VersionPage::on_actionAdd_Agents_triggered()
 {
-    QStringList list = GuiUtil::BrowseForFiles("agent", tr("Select agents"), tr("Java agents") + " (*.jar)",
+    QStringList list = GuiUtil::browseForFiles("agent", tr("Select agents"), tr("Java agents") + " (*.jar)",
                                                APPLICATION->settings()->get("CentralModsDir").toString(), this->parentWidget());
 
-    if (!list.isEmpty())
+    if (!list.isEmpty()) {
         m_profile->installAgents(list);
+    }
 
     updateButtons();
 }
 
 void VersionPage::on_actionMove_up_triggered()
 {
-    try {
-        m_profile->move(currentRow(), PackProfile::MoveUp);
-    } catch (const Exception& e) {
-        QMessageBox::critical(this, tr("Error"), e.cause());
-    }
+    m_profile->move(currentRow(), PackProfile::MoveUp);
     updateButtons();
 }
 
 void VersionPage::on_actionMove_down_triggered()
 {
-    try {
-        m_profile->move(currentRow(), PackProfile::MoveDown);
-    } catch (const Exception& e) {
-        QMessageBox::critical(this, tr("Error"), e.cause());
-    }
+    m_profile->move(currentRow(), PackProfile::MoveDown);
     updateButtons();
 }
 
@@ -372,10 +348,10 @@ void VersionPage::on_actionChange_version_triggered()
     auto patch = m_profile->getComponent(versionRow);
     auto name = patch->getName();
     auto list = patch->getVersionList();
-    list->clearExternalRecommends();
     if (!list) {
         return;
     }
+    list->clearExternalRecommends();
     auto uid = list->uid();
 
     // recommend the correct lwjgl version for the current minecraft version
@@ -402,8 +378,9 @@ void VersionPage::on_actionChange_version_triggered()
     if (!currentVersion.isEmpty()) {
         vselect.setCurrentVersion(currentVersion);
     }
-    if (!vselect.exec() || !vselect.selectedVersion())
+    if ((vselect.exec() == 0) || !vselect.selectedVersion()) {
         return;
+    }
 
     qDebug() << "Change" << uid << "to" << vselect.selectedVersion()->descriptor();
     bool important = false;
@@ -413,6 +390,9 @@ void VersionPage::on_actionChange_version_triggered()
             m_inst->settings()->get("OverrideJavaLocation").toBool()) {
             m_inst->settings()->set("OverrideJavaLocation", false);
             m_inst->settings()->set("JavaPath", "");
+        }
+        if (m_inst->settings()->get("UseLatestMinecraftVersion").toBool()) {
+            m_inst->settings()->set("UseLatestMinecraftVersion", false);
         }
     }
     m_profile->setComponentVersion(uid, vselect.selectedVersion()->descriptor(), important);
@@ -436,7 +416,7 @@ void VersionPage::on_actionDownload_All_triggered()
         return;
     }
     auto task = makeShared<SequentialTask>();
-    for (auto t : updateTasks) {
+    for (const auto& t : updateTasks) {
         task->addTask(t);
     }
     ProgressDialog tDialog(this);
@@ -463,7 +443,7 @@ void VersionPage::on_actionAdd_Empty_triggered()
         blacklist.push_back(comp->getID());
     }
     compdialog.setBlacklist(blacklist);
-    if (compdialog.exec()) {
+    if (compdialog.exec() != 0) {
         qDebug() << "name:" << compdialog.name();
         qDebug() << "uid:" << compdialog.uid();
         m_profile->installEmpty(compdialog.uid(), compdialog.name());
@@ -488,21 +468,19 @@ void VersionPage::versionCurrent(const QModelIndex& current, [[maybe_unused]] co
 
 void VersionPage::preselect(int row)
 {
-    if (row < 0) {
-        row = 0;
-    }
+    row = std::max(row, 0);
     if (row >= m_profile->rowCount(QModelIndex())) {
         row = m_profile->rowCount(QModelIndex()) - 1;
     }
     if (row < 0) {
         return;
     }
-    auto model_index = m_profile->index(row);
-    ui->packageView->selectionModel()->select(model_index, QItemSelectionModel::SelectCurrent | QItemSelectionModel::Rows);
+    auto modelIndex = m_profile->index(row);
+    ui->packageView->selectionModel()->select(modelIndex, QItemSelectionModel::SelectCurrent | QItemSelectionModel::Rows);
     updateButtons(row);
 }
 
-void VersionPage::onGameUpdateError(QString error)
+void VersionPage::onGameUpdateError(const QString& error)
 {
     CustomMessageBox::selectable(this, tr("Error updating instance"), error, QMessageBox::Warning)->show();
 }
@@ -572,8 +550,9 @@ void VersionPage::on_actionRevert_triggered()
                                                  QMessageBox::Warning, QMessageBox::Yes | QMessageBox::No, QMessageBox::No)
                         ->exec();
 
-    if (response != QMessageBox::Yes)
+    if (response != QMessageBox::Yes) {
         return;
+    }
 
     if (!m_profile->revertToBase(version)) {
         // TODO: some error box here

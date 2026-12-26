@@ -46,8 +46,8 @@ class TexturePackFolderModel : public ResourceFolderModel {
    public:
     enum Columns : std::uint8_t {
         ActiveColumn = 0,
-        ImageColumn,
         NameColumn,
+        VersionColumn,
         DateColumn,
         ProviderColumn,
         SizeColumn,
@@ -55,7 +55,11 @@ class TexturePackFolderModel : public ResourceFolderModel {
         NumColumns
     };
 
-    explicit TexturePackFolderModel(const QDir& dir, MinecraftInstance* instance, bool isIndexed, bool createDir, QObject* parent = nullptr);
+    explicit TexturePackFolderModel(const QDir& dir,
+                                    MinecraftInstance* instance,
+                                    bool isIndexed,
+                                    bool createDir,
+                                    QObject* parent = nullptr);
 
     QString id() const override { return "texturepacks"; }
 
@@ -66,6 +70,8 @@ class TexturePackFolderModel : public ResourceFolderModel {
 
     [[nodiscard]] Resource* createResource(const QFileInfo& file) override { return new TexturePack(file); }
     [[nodiscard]] Task* createParseTask(Resource& /*unused*/) override;
+
+    bool supportsImage() const override { return true; }
 
     RESOURCE_HELPERS(TexturePack)
 };

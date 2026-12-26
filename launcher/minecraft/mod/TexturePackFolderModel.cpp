@@ -35,19 +35,24 @@
  */
 #include "TexturePackFolderModel.h"
 
+#include "minecraft/mod/Resource.h"
 #include "minecraft/mod/tasks/LocalTexturePackParseTask.h"
 
-TexturePackFolderModel::TexturePackFolderModel(const QDir& dir, MinecraftInstance* instance, bool isIndexed, bool createDir, QObject* parent)
+TexturePackFolderModel::TexturePackFolderModel(const QDir& dir,
+                                               MinecraftInstance* instance,
+                                               bool isIndexed,
+                                               bool createDir,
+                                               QObject* parent)
     : ResourceFolderModel(QDir(dir), instance, isIndexed, createDir, parent)
 {
-    m_columnNames = QStringList({ "Enable", "Image", "Name", "Last Modified", "Provider", "Size", "File Name" });
+    m_columnNames = QStringList({ "Enable", "Name", "Version", "Last Modified", "Provider", "Size", "File Name" });
     m_columnNamesTranslated =
-        QStringList({ tr("Enable"), tr("Image"), tr("Name"), tr("Last Modified"), tr("Provider"), tr("Size"), tr("File Name") });
-    m_columnSortKeys = { SortType::Enabled,  SortType::Name, SortType::Name,    SortType::Date,
+        QStringList({ "", tr("Name"), tr("Version"), tr("Last Modified"), tr("Provider"), tr("Size"), tr("File Name") });
+    m_columnSortKeys = { SortType::Enabled,  SortType::Name, SortType::Version, SortType::Date,
                          SortType::Provider, SortType::Size, SortType::Filename };
-    m_columnResizeModes = { QHeaderView::Interactive, QHeaderView::Interactive, QHeaderView::Stretch,    QHeaderView::Interactive,
+    m_columnResizeModes = { QHeaderView::Fixed,       QHeaderView::Stretch,     QHeaderView::Interactive, QHeaderView::Interactive,
                             QHeaderView::Interactive, QHeaderView::Interactive, QHeaderView::Interactive };
-    m_columnsHideable = { false, true, false, true, true, true, true };
+    m_columnsHideable = { false, false, true, true, true, true, true };
 }
 
 Task* TexturePackFolderModel::createParseTask(Resource& resource)
@@ -67,17 +72,11 @@ QVariant TexturePackFolderModel::data(const QModelIndex& index, int role) const
     switch (role) {
         case Qt::BackgroundRole:
             return rowBackground(row);
-        case Qt::DecorationRole: {
-            if (column == ImageColumn) {
-                return at(row).image({ 32, 32 }, Qt::AspectRatioMode::KeepAspectRatioByExpanding);
+        case Qt::CheckStateRole:
+            if (column == ActiveColumn) {
+                return m_resources[row]->enabled() ? Qt::Checked : Qt::Unchecked;
             }
-            break;
-        }
-        case Qt::SizeHintRole:
-            if (column == ImageColumn) {
-                return QSize(32, 32);
-            }
-            break;
+            return {};
         default:
             break;
     }
@@ -90,6 +89,9 @@ QVariant TexturePackFolderModel::data(const QModelIndex& index, int role) const
             break;
         case NameColumn:
             mappedIndex = index.siblingAtColumn(ResourceFolderModel::NameColumn);
+            break;
+        case VersionColumn:
+            mappedIndex = index.siblingAtColumn(ResourceFolderModel::VersionColumn);
             break;
         case DateColumn:
             mappedIndex = index.siblingAtColumn(ResourceFolderModel::DateColumn);
@@ -121,8 +123,8 @@ QVariant TexturePackFolderModel::headerData(int section, [[maybe_unused]] Qt::Or
             switch (section) {
                 case ActiveColumn:
                 case NameColumn:
+                case VersionColumn:
                 case DateColumn:
-                case ImageColumn:
                 case ProviderColumn:
                 case SizeColumn:
                 case FileNameColumn:
@@ -136,6 +138,8 @@ QVariant TexturePackFolderModel::headerData(int section, [[maybe_unused]] Qt::Or
                     return tr("Is the texture pack enabled?");
                 case NameColumn:
                     return tr("The name of the texture pack.");
+                case VersionColumn:
+                    return tr("The version of the texture pack.");
                 case DateColumn:
                     return tr("The date and time this texture pack was last changed (or added).");
                 case ProviderColumn:

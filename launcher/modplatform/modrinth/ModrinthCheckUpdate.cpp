@@ -8,6 +8,7 @@
 #include "QObjectPtr.h"
 #include "ResourceDownloadTask.h"
 
+#include "minecraft/ModLoaderType.h"
 #include "modplatform/ModIndex.h"
 #include "modplatform/helpers/HashUtils.h"
 
@@ -15,21 +16,26 @@
 
 ModrinthCheckUpdate::ModrinthCheckUpdate(QList<Resource*>& resources,
                                          std::vector<Version>& mcVersions,
-                                         QList<ModPlatform::ModLoaderType> loadersList,
-                                         ResourceFolderModel* resourceModel)
-    : CheckUpdateTask(resources, mcVersions, std::move(loadersList), resourceModel)
+                                         QSet<ModLoaderType> loadersList,
+                                         ResourceFolderModel* resourceModel,
+                                         std::vector<ModPlatform::IndexedVersionType> releaseTypes)
+    : CheckUpdateTask(resources, mcVersions, std::move(loadersList), resourceModel, std::move(releaseTypes))
     , m_hashType(ModPlatform::ProviderCapabilities::hashType(ModPlatform::ResourceProvider::MODRINTH).first())
 {
     if (!m_loadersList.isEmpty()) {  // this is for mods so append all the other posible loaders to the initial list
-        m_initialSize = m_loadersList.length();
-        ModPlatform::ModLoaderTypes modLoaders;
-        for (auto* m : resources) {
-            modLoaders |= m->metadata()->loaders;
+        for (const auto loader : ModLoaderType::all()) {
+            if (m_loadersList.contains(loader)) {
+                m_tryList.append(loader);
+            }
         }
-        for (auto l : m_loadersList) {
-            modLoaders &= ~static_cast<std::uint16_t>(l);
+        m_initialSize = m_tryList.size();
+        for (const auto* res : resources) {
+            for (const auto loader : ModLoaderType::all()) {
+                if (res->metadata()->loaders.contains(loader) && !m_tryList.contains(loader)) {
+                    m_tryList.append(loader);
+                }
+            }
         }
-        m_loadersList.append(ModPlatform::modLoaderTypesToList(modLoaders));
     }
 }
 
@@ -49,7 +55,7 @@ bool ModrinthCheckUpdate::abort()
 void ModrinthCheckUpdate::executeTask()
 {
     setStatus(tr("Preparing resources for Modrinth..."));
-    setProgress(0, ((m_loadersList.isEmpty() ? 1 : m_loadersList.length()) * 2) + 1);
+    setProgress(0, ((m_tryList.isEmpty() ? 1 : m_tryList.length()) * 2) + 1);
 
     auto hashingTask =
         makeShared<ConcurrentTask>("MakeModrinthHashesTask", APPLICATION->settings()->get("NumberOfConcurrentTasks").toInt());
@@ -60,7 +66,7 @@ void ModrinthCheckUpdate::executeTask()
         // Sadly the API can only handle one hash type per call, se we
         // need to generate a new hash if the current one is innadequate
         // (though it will rarely happen, if at all)
-        if (resource->metadata()->hash_format != m_hashType) {
+        if (resource->metadata()->hashFormat != m_hashType) {
             auto hashTask = Hashing::createHasher(resource->fileinfo().absoluteFilePath(), ModPlatform::ResourceProvider::MODRINTH);
             connect(hashTask.get(), &Hashing::Hasher::resultsReady, this,
                     [this, resource](const QString& hash) { m_mappings.insert(hash, resource); });
@@ -81,7 +87,7 @@ void ModrinthCheckUpdate::executeTask()
     }
 }
 
-void ModrinthCheckUpdate::getUpdateModsForLoader(std::optional<ModPlatform::ModLoaderTypes> loader, bool forceModLoaderCheck)
+void ModrinthCheckUpdate::getUpdateModsForLoader(std::optional<ModLoaderType> loader, bool forceModLoaderCheck)
 {
     m_loaderIdx++;
 
@@ -91,7 +97,7 @@ void ModrinthCheckUpdate::getUpdateModsForLoader(std::optional<ModPlatform::ModL
     QStringList hashes;
     if (forceModLoaderCheck && loader.has_value()) {
         for (const auto& hash : m_mappings.keys()) {
-            if ((m_mappings.value(hash)->metadata()->loaders & loader.value()) != 0) {
+            if (m_mappings.value(hash)->metadata()->loaders.contains(loader.value())) {
                 hashes.append(hash);
             }
         }
@@ -104,7 +110,8 @@ void ModrinthCheckUpdate::getUpdateModsForLoader(std::optional<ModPlatform::ModL
         return;
     }
 
-    auto [job, response] = ModrinthAPI::get().latestVersions(hashes, m_hashType, m_gameVersions, loader);
+    const auto loaderList = loader.has_value() ? QSet{ loader.value() } : QSet<ModLoaderType>();
+    auto [job, response] = ModrinthAPI::get().latestVersions(hashes, m_hashType, m_gameVersions, loaderList, m_releaseTypes);
 
     connect(job.get(), &Task::succeeded, this, [this, response, loader] { checkVersionsResponse(response, loader); });
 
@@ -114,90 +121,82 @@ void ModrinthCheckUpdate::getUpdateModsForLoader(std::optional<ModPlatform::ModL
     job->start();
 }
 
-void ModrinthCheckUpdate::checkVersionsResponse(QByteArray* response, std::optional<ModPlatform::ModLoaderTypes> loader)
+void ModrinthCheckUpdate::checkVersionsResponse(QByteArray* response, std::optional<ModLoaderType> loader)
 {
     setStatus(tr("Parsing the API response from Modrinth..."));
     setProgress(m_progress + 1, m_progressTotal);
 
-    QJsonParseError parseError{};
-    QJsonDocument doc = QJsonDocument::fromJson(*response, &parseError);
-    if (parseError.error != QJsonParseError::NoError) {
-        qWarning() << "Error while parsing JSON response from ModrinthCheckUpdate at" << parseError.offset
-                   << "reason:" << parseError.errorString();
+    auto doc = Json::requireDocument(*response, "ModrinthCheckUpdate");
+    if (!doc) {
+        qWarning() << "Error while parsing JSON response from ModrinthCheckUpdate:" << doc.error();
         qWarning() << *response;
 
-        emitFailed(parseError.errorString());
+        emitFailed(doc.error());
         return;
     }
 
-    try {
-        auto iter = m_mappings.begin();
+    auto iter = m_mappings.begin();
 
-        while (iter != m_mappings.end()) {
-            const QString hash = iter.key();
-            Resource* resource = iter.value();
+    while (iter != m_mappings.end()) {
+        const QString hash = iter.key();
+        Resource* resource = iter.value();
 
-            auto projectObj = doc[hash].toObject();
+        auto projectObj = doc.value()[hash].toObject();
 
-            // If the returned project is empty, but we have Modrinth metadata,
-            // it means this specific version is not available
-            if (projectObj.isEmpty()) {
-                qDebug() << "Mod" << m_mappings.find(hash).value()->name() << "got an empty response. Hash:" << hash;
-                ++iter;
-                continue;
-            }
-
-            // Sometimes a version may have multiple files, one with "forge" and one with "fabric",
-            // so we may want to filter it
-            QString loaderFilter;
-            if (loader.has_value() && loader != 0) {
-                auto modLoaders = ModPlatform::modLoaderTypesToList(*loader);
-                if (!modLoaders.isEmpty()) {
-                    loaderFilter = ModPlatform::getModLoaderAsString(modLoaders.first());
-                }
-            }
-
-            // Currently, we rely on a couple heuristics to determine whether an update is actually available or not:
-            // - The file needs to be preferred: It is either the primary file, or the one found via (explicit) usage of the
-            // loader_filter
-            // - The version reported by the JAR is different from the version reported by the indexed version (it's usually the case)
-            // Such is the pain of having arbitrary files for a given version .-.
-
-            auto projectVer = Modrinth::loadIndexedPackVersion(projectObj, m_hashType, loaderFilter);
-            if (projectVer.downloadUrl.isEmpty()) {
-                qCritical() << "Modrinth mod without download url!" << projectVer.fileName;
-                ++iter;
-                continue;
-            }
-
-            // Fake pack with the necessary info to pass to the download task :)
-            auto pack = std::make_shared<ModPlatform::IndexedPack>();
-            pack->name = resource->name();
-            pack->slug = resource->metadata()->slug;
-            pack->addonId = resource->metadata()->project_id;
-            pack->provider = ModPlatform::ResourceProvider::MODRINTH;
-            if ((projectVer.hash != hash && projectVer.is_preferred) || (resource->status() == ResourceStatus::NotInstalled)) {
-                auto downloadTask = makeShared<ResourceDownloadTask>(pack, projectVer, m_resourceModel, true, "update");
-
-                QString oldVersion = resource->metadata()->version_number;
-                if (oldVersion.isEmpty()) {
-                    if (resource->status() == ResourceStatus::NotInstalled) {
-                        oldVersion = tr("Not installed");
-                    } else {
-                        oldVersion = tr("Unknown");
-                    }
-                }
-
-                m_updates.emplace_back(pack->name, hash, oldVersion, projectVer.version_number, projectVer.version_type,
-                                       projectVer.changelog, ModPlatform::ResourceProvider::MODRINTH, downloadTask, resource->enabled());
-            }
-            m_deps.append(std::make_shared<GetModDependenciesTask::PackDependency>(pack, projectVer));
-
-            iter = m_mappings.erase(iter);
+        // If the returned project is empty, but we have Modrinth metadata,
+        // it means this specific version is not available
+        if (projectObj.isEmpty()) {
+            qDebug() << "Mod" << m_mappings.find(hash).value()->name() << "got an empty response. Hash:" << hash;
+            ++iter;
+            continue;
         }
-    } catch (Json::JsonException& e) {
-        emitFailed(e.cause() + ": " + e.what());
-        return;
+
+        // Sometimes a version may have multiple files, one with "forge" and one with "fabric",
+        // so we may want to filter it
+        const auto loaderFilter = loader.has_value() ? loader.value().toString() : QString();
+
+        // Currently, we rely on a couple heuristics to determine whether an update is actually available or not:
+        // - The file needs to be preferred: It is either the primary file, or the one found via (explicit) usage of the
+        // loader_filter
+        // - The version reported by the JAR is different from the version reported by the indexed version (it's usually the case)
+        // Such is the pain of having arbitrary files for a given version .-.
+
+        auto projectVer = Modrinth::loadIndexedPackVersion(projectObj, m_hashType, loaderFilter);
+        if (!projectVer) {
+            emitFailed(projectVer.error());
+            return;
+        }
+        auto version = projectVer.value();
+        if (version.downloadUrl.isEmpty()) {
+            qCritical() << "Modrinth mod without download url!" << version.fileName;
+            ++iter;
+            continue;
+        }
+
+        // Fake pack with the necessary info to pass to the download task :)
+        auto pack = std::make_shared<ModPlatform::IndexedPack>();
+        pack->name = resource->name();
+        pack->slug = resource->metadata()->slug;
+        pack->addonId = resource->metadata()->projectId;
+        pack->provider = ModPlatform::ResourceProvider::MODRINTH;
+        if ((version.hash != hash && version.isPreferred) || (resource->status() == ResourceStatus::NotInstalled)) {
+            auto downloadTask = makeShared<ResourceDownloadTask>(pack, version, m_resourceModel, true, "update");
+
+            QString oldVersion = resource->metadata()->versionNumber;
+            if (oldVersion.isEmpty()) {
+                if (resource->status() == ResourceStatus::NotInstalled) {
+                    oldVersion = tr("Not installed");
+                } else {
+                    oldVersion = tr("Unknown");
+                }
+            }
+
+            m_updates.emplace_back(pack->name, hash, oldVersion, version.versionNumber, version.versionType, version.changelog,
+                                   ModPlatform::ResourceProvider::MODRINTH, downloadTask, resource->enabled());
+        }
+        m_deps.append(std::make_shared<GetModDependenciesTask::PackDependency>(pack, version));
+
+        iter = m_mappings.erase(iter);
     }
     checkNextLoader();
 }
@@ -208,11 +207,11 @@ void ModrinthCheckUpdate::checkNextLoader()
         emitSucceeded();
         return;
     }
-    if (m_loaderIdx < m_loadersList.size()) {  // this are mods so check with loades
-        getUpdateModsForLoader(m_loadersList.at(m_loaderIdx), m_loaderIdx > m_initialSize);
+    if (m_loaderIdx < m_tryList.size()) {  // this are mods so check with loades
+        getUpdateModsForLoader(m_tryList.at(m_loaderIdx), m_loaderIdx > m_initialSize);
         return;
     }
-    if (m_loadersList.isEmpty() && m_loaderIdx == 0) {  // this are other resources no need to check more than once with empty loader
+    if (m_tryList.isEmpty() && m_loaderIdx == 0) {  // this are other resources no need to check more than once with empty loader
         getUpdateModsForLoader();
         return;
     }

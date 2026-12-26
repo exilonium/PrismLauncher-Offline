@@ -46,6 +46,8 @@
 
 #include "Application.h"
 #include "Json.h"
+#include "LaunchController.h"
+#include "icons/IconList.h"
 #include "launch/LaunchTask.h"
 #include "settings/Setting.h"
 
@@ -70,10 +72,44 @@ bool shouldStopOnConsoleOverflow(SettingsObject* settings)
 }
 
 BaseInstance::BaseInstance(SettingsObject* globalSettings, std::unique_ptr<SettingsObject> settings, QString rootDir)
-    : m_rootDir(std::move(rootDir)), m_settings(std::move(settings)), m_global_settings(globalSettings)
+    : m_rootDir(std::move(rootDir)), m_settings(std::move(settings)), m_globalSettings(globalSettings)
 {
     m_settings->registerSetting("name", "Unnamed Instance");
     m_settings->registerSetting("iconKey", "default");
+
+    const auto currentIconKey = m_settings->get("iconKey").toString();
+    if (APPLICATION->icons()->getIconIndex(currentIconKey) == -1) {
+        static const QHash<QString, QString> s_legacyIconMapping{
+            { "bee_legacy", "bee" },
+            { "brick_legacy", "brick" },
+            { "chicken_legacy", "chicken" },
+            { "creeper_legacy", "creeper" },
+            { "diamond_legacy", "diamond" },
+            { "dirt_legacy", "dirt" },
+            { "enderman_legacy", "enderman" },
+            { "enderpearl_legacy", "enderpearl" },
+            { "flame_legacy", "flame" },
+            { "fox_legacy", "fox" },
+            { "ftb_logo_legacy", "ftb_logo" },
+            { "ftb_glow", "ftb_logo" },
+            { "gear_legacy", "gear" },
+            { "gold_legacy", "gold" },
+            { "grass_legacy", "grass" },
+            { "herobrine_legacy", "herobrine" },
+            { "iron_legacy", "iron" },
+            { "magitech_legacy", "magitech" },
+            { "meat_legacy", "meat" },
+            { "netherstar_legacy", "netherstar" },
+            { "planks_legacy", "planks" },
+            { "skeleton_legacy", "skeleton" },
+            { "squarecreeper_legacy", "squarecreeper" },
+            { "steve_legacy", "steve" },
+            { "stone_legacy", "stone" },
+            { "tnt_legacy", "tnt" },
+        };
+        m_settings->set("iconKey", s_legacyIconMapping.value(currentIconKey, currentIconKey));
+    }
+
     m_settings->registerSetting("notes", "");
 
     m_settings->registerSetting("lastLaunchTime", 0);
@@ -108,6 +144,7 @@ BaseInstance::BaseInstance(SettingsObject* globalSettings, std::unique_ptr<Setti
 
     // Custom Commands
     auto commandSetting = m_settings->registerSetting({ "OverrideCommands", "OverrideLaunchCmd" }, false);
+    m_settings->registerOverride(globalSettings->getSetting("PreLoadCommand"), commandSetting);
     m_settings->registerOverride(globalSettings->getSetting("PreLaunchCommand"), commandSetting);
     m_settings->registerOverride(globalSettings->getSetting("WrapperCommand"), commandSetting);
     m_settings->registerOverride(globalSettings->getSetting("PostExitCommand"), commandSetting);
@@ -134,9 +171,16 @@ BaseInstance::BaseInstance(SettingsObject* globalSettings, std::unique_ptr<Setti
     m_settings->registerSetting("Profiler", "");
 }
 
+BaseInstance::~BaseInstance() = default;
+
 QString BaseInstance::getPreLaunchCommand()
 {
     return settings()->get("PreLaunchCommand").toString();
+}
+
+QString BaseInstance::getPreLoadCommand()
+{
+    return settings()->get("PreLoadCommand").toString();
 }
 
 QString BaseInstance::getWrapperCommand()
@@ -191,6 +235,12 @@ void BaseInstance::setManagedPack(const QString& type,
     m_settings->set("ManagedPackName", name);
     m_settings->set("ManagedPackVersionID", versionId);
     m_settings->set("ManagedPackVersionName", version);
+
+    if (APPLICATION->settings()->get("AutomaticJavaSwitch").toBool() && m_settings->get("AutomaticJava").toBool() &&
+        m_settings->get("OverrideJavaLocation").toBool()) {
+        m_settings->set("OverrideJavaLocation", false);
+        m_settings->set("JavaPath", "");
+    }
 }
 
 QStringList BaseInstance::getLinkedInstances() const
@@ -291,16 +341,11 @@ void BaseInstance::setMinecraftRunning(bool running)
         setLastLaunch(m_timeStarted.toMSecsSinceEpoch());
     } else {
         QDateTime timeEnded = QDateTime::currentDateTime();
-        qint64 secondsPlayed = m_timeStarted.secsTo(timeEnded);
 
+        qint64 secondsPlayed = m_timeStarted.secsTo(timeEnded);
         qint64 current = settings()->get("totalTimePlayed").toLongLong();
         settings()->set("totalTimePlayed", current + secondsPlayed);
         settings()->set("lastTimePlayed", secondsPlayed);
-
-        if (countTimePlayed()) {
-            qint64 globalTotal = APPLICATION->playtimeSettings()->get("TotalPlayTime").toLongLong();
-            APPLICATION->playtimeSettings()->set("TotalPlayTime", globalTotal + secondsPlayed);
-        }
 
         emit propertiesChanged();
     }
@@ -435,14 +480,13 @@ void BaseInstance::setShortcuts(const QList<ShortcutData>& shortcuts)
 QList<ShortcutData> BaseInstance::shortcuts() const
 {
     auto data = m_settings->get("shortcuts").toString().toUtf8();
-    QJsonParseError parseError;
-    auto document = QJsonDocument::fromJson(data, &parseError);
-    if (parseError.error != QJsonParseError::NoError || !document.isArray()) {
+    auto document = Json::requireArray(data);
+    if (!document) {
         return {};
     }
 
     QList<ShortcutData> results;
-    for (const auto& elem : document.array()) {
+    for (const auto& elem : document.value()) {
         if (!elem.isObject()) {
             continue;
         }
@@ -450,8 +494,13 @@ QList<ShortcutData> BaseInstance::shortcuts() const
         if (!dict.contains("name") || !dict.contains("filePath") || !dict.contains("target")) {
             continue;
         }
+        // TODO(@getchoo): This should really be represented as a string so internal enum re-orderings don't fuck up how we read this back
         int value = dict["target"].toInt(-1);
-        if (!dict.value("name").isString() || !dict.value("filePath").isString() || value < 0 || value >= 3) {
+        // It would help avoid this messy checking, which is here to avoid easy off-by-one errors in manual int comparision
+        // ...and make it more apparent what we're actually checking
+        const auto newestKnownTarget = static_cast<int>(ShortcutTarget::Other);
+        if (!dict.value("name").isString() || !dict.value("filePath").isString() || value < 0 || value > newestKnownTarget) {
+            qWarning() << "Skipping shortcut of target level" << value << "with unknown fields";
             continue;
         }
 
@@ -461,7 +510,7 @@ QList<ShortcutData> BaseInstance::shortcuts() const
             qWarning() << "Shortcut" << shortcutName << "for instance" << name() << "have non-existent path" << filePath;
             continue;
         }
-        results.append({ shortcutName, filePath, static_cast<ShortcutTarget>(value) });
+        results.append({ .name = shortcutName, .filePath = filePath, .target = static_cast<ShortcutTarget>(value) });
     }
     return results;
 }
@@ -485,6 +534,11 @@ QStringList BaseInstance::extraArguments()
 LaunchTask* BaseInstance::getLaunchTask()
 {
     return m_launchProcess.get();
+}
+
+void BaseInstance::setLaunchController(std::unique_ptr<LaunchController> controller)
+{
+    m_launchController = std::move(controller);
 }
 
 void BaseInstance::updateRuntimeContext()

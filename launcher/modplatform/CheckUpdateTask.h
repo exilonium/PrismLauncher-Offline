@@ -1,5 +1,6 @@
 #pragma once
 
+#include "minecraft/ModLoaderType.h"
 #include "minecraft/mod/tasks/GetModDependenciesTask.h"
 #include "modplatform/ModIndex.h"
 #include "tasks/Task.h"
@@ -13,9 +14,14 @@ class CheckUpdateTask : public Task {
    public:
     CheckUpdateTask(QList<Resource*>& resources,
                     std::vector<Version>& mcVersions,
-                    QList<ModPlatform::ModLoaderType> loadersList,
-                    ResourceFolderModel* resourceModel)
-        : m_resources(resources), m_gameVersions(mcVersions), m_loadersList(std::move(loadersList)), m_resourceModel(resourceModel)
+                    QSet<ModLoaderType> loadersList,
+                    ResourceFolderModel* resourceModel,
+                    std::vector<ModPlatform::IndexedVersionType> releaseTypes = {})
+        : m_resources(resources)
+        , m_gameVersions(mcVersions)
+        , m_loadersList(std::move(loadersList))
+        , m_resourceModel(resourceModel)
+        , m_releaseTypes(std::move(releaseTypes))
     {}
 
     struct Update {
@@ -63,9 +69,10 @@ class CheckUpdateTask : public Task {
    protected:
     QList<Resource*>& m_resources;
     std::vector<Version>& m_gameVersions;
-    QList<ModPlatform::ModLoaderType> m_loadersList;
+    QSet<ModLoaderType> m_loadersList;
     ResourceFolderModel* m_resourceModel;
 
     std::vector<Update> m_updates;
     QList<std::shared_ptr<GetModDependenciesTask::PackDependency>> m_deps;
+    std::vector<ModPlatform::IndexedVersionType> m_releaseTypes;
 };

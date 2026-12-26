@@ -154,7 +154,7 @@ void ModrinthPackExportTask::makeApiRequest()
         buildZip();
     } else {
         setStatus(tr("Finding versions for hashes..."));
-        auto [versionsTask, response] = ModrinthAPI::get().currentVersions(pendingHashes.values(), "sha512");
+        auto [versionsTask, response] = ModrinthAPI::currentVersions(pendingHashes.values(), "sha512");
         task = versionsTask;
         connect(task.get(), &Task::succeeded, this, [this, response]() { parseApiResponse(response); });
         connect(task.get(), &Task::failed, this, &ModrinthPackExportTask::emitFailed);
@@ -167,32 +167,30 @@ void ModrinthPackExportTask::parseApiResponse(QByteArray* response)
 {
     task = nullptr;
 
-    try {
-        const QJsonDocument doc = Json::requireDocument(*response);
-
-        QMapIterator<QString, QString> iterator(pendingHashes);
-        while (iterator.hasNext()) {
-            iterator.next();
-
-            const QJsonObject obj = doc[iterator.value()].toObject();
-            if (obj.isEmpty()) {
-                continue;
-            }
-
-            const QJsonArray files_array = obj["files"].toArray();
-            if (auto fileIter = std::find_if(files_array.begin(), files_array.end(),
-                                             [&iterator](const QJsonValue& file) { return file["hashes"]["sha512"] == iterator.value(); });
-                fileIter != files_array.end()) {
-                // map the file to the url
-                resolvedFiles[iterator.key()] = ResolvedFile{ .sha1 = fileIter->toObject()["hashes"].toObject()["sha1"].toString(),
-                                                              .sha512 = iterator.value(),
-                                                              .url = fileIter->toObject()["url"].toString(),
-                                                              .size = fileIter->toObject()["size"].toInt() };
-            }
-        }
-    } catch (const Json::JsonException& e) {
-        emitFailed(tr("Failed to parse versions response: %1").arg(e.what()));
+    auto doc = Json::requireDocument(*response);
+    if (!doc) {
+        emitFailed(tr("Failed to parse versions response: %1").arg(doc.error()));
         return;
+    }
+    QMapIterator<QString, QString> iterator(pendingHashes);
+    while (iterator.hasNext()) {
+        iterator.next();
+
+        const QJsonObject obj = doc.value()[iterator.value()].toObject();
+        if (obj.isEmpty()) {
+            continue;
+        }
+
+        const QJsonArray filesArray = obj["files"].toArray();
+        if (auto fileIter = std::ranges::find_if(
+                filesArray, [&iterator](const QJsonValue& file) { return file["hashes"]["sha512"] == iterator.value(); });
+            fileIter != filesArray.end()) {
+            // map the file to the url
+            resolvedFiles[iterator.key()] = ResolvedFile{ .sha1 = fileIter->toObject()["hashes"].toObject()["sha1"].toString(),
+                                                          .sha512 = iterator.value(),
+                                                          .url = fileIter->toObject()["url"].toString(),
+                                                          .size = fileIter->toObject()["size"].toInt() };
+        }
     }
     pendingHashes.clear();
     buildZip();
@@ -249,27 +247,40 @@ QByteArray ModrinthPackExportTask::generateIndex()
         auto* profile = instance->getPackProfile();
         // collect all supported components
         const ComponentPtr minecraft = profile->getComponent("net.minecraft");
-        const ComponentPtr quilt = profile->getComponent("org.quiltmc.quilt-loader");
-        const ComponentPtr fabric = profile->getComponent("net.fabricmc.fabric-loader");
-        const ComponentPtr forge = profile->getComponent("net.minecraftforge");
-        const ComponentPtr neoForge = profile->getComponent("net.neoforged");
 
         // convert all available components to mrpack dependencies
         QJsonObject dependencies;
         if (minecraft != nullptr) {
             dependencies["minecraft"] = minecraft->m_version;
         }
-        if (quilt != nullptr) {
-            dependencies["quilt-loader"] = quilt->m_version;
-        }
-        if (fabric != nullptr) {
-            dependencies["fabric-loader"] = fabric->m_version;
-        }
-        if (forge != nullptr) {
-            dependencies["forge"] = forge->m_version;
-        }
-        if (neoForge != nullptr) {
-            dependencies["neoforge"] = neoForge->m_version;
+
+        const auto modLoaders = profile->getModLoaders();
+        for (const auto loader : ModLoaderType::all()) {
+            if (!modLoaders.contains(loader)) {
+                continue;
+            }
+
+            QString id;
+            switch (loader.value()) {
+                case ModLoaderType::Quilt:
+                    id = "quilt-loader";
+                    break;
+                case ModLoaderType::Fabric:
+                    id = "fabric-loader";
+                    break;
+                case ModLoaderType::Forge:
+                    id = "forge";
+                    break;
+                case ModLoaderType::NeoForge:
+                    id = "neoforge";
+                    break;
+                default:
+                    logWarning(tr("Modrinth packs do not support %1").arg(loader.displayName()));
+                    continue;
+            }
+
+            const auto loaderVersion = profile->getComponentVersion(loader.componentId().value());
+            dependencies[id] = loaderVersion;
         }
 
         out["dependencies"] = dependencies;

@@ -17,11 +17,6 @@ namespace {
 
 ResourceDownload::ResourceDescriptor prepareDataPackDescriptor()
 {
-    QMap<QString, QString> urlHandlers;
-    urlHandlers.insert(QRegularExpression::anchoredPattern(R"((?:www\.)?modrinth\.com\/datapack\/([^\/]+)\/?)"), "modrinth");
-    urlHandlers.insert(QRegularExpression::anchoredPattern(R"((?:www\.)?curseforge\.com\/minecraft\/data-packs\/([^\/]+)\/?)"),
-                       "curseforge");
-    urlHandlers.insert(QRegularExpression::anchoredPattern(R"(minecraft\.curseforge\.com\/projects\/([^\/]+)\/?)"), "curseforge");
     return {
         .helpPage = {},
         //: The singular version of 'data packs'
@@ -30,7 +25,6 @@ ResourceDownload::ResourceDescriptor prepareDataPackDescriptor()
         .resourcesString = QObject::tr("data packs"),
         .supportsFiltering = false,
         .isIndexed = true,
-        .urlHandlers = urlHandlers,
     };
 }
 
@@ -43,7 +37,7 @@ DataPackResourcePage::DataPackResourcePage(ResourceDownloadDialog* dialog,
                                            const ResourceAPI* api)
     : ResourcePage(dialog, instance, prepareDataPackDescriptor(), std::move(provider))
 {
-    m_model = new DataPackResourceModel(instance, api, debugName(), metaEntryBase());
+    m_model = new DataPackResourceModel(getDialog()->getBaseModel(), api, debugName(), metaEntryBase());
     m_ui->packView->setModel(m_model);
 
     addSortings();

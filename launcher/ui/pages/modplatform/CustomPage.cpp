@@ -36,43 +36,86 @@
 #include "CustomPage.h"
 #include "ui_CustomPage.h"
 
+#include <QRadioButton>
 #include <QTabBar>
+#include <QtAssert>
+#include <utility>
 
 #include "Application.h"
 #include "Filter.h"
-#include "Version.h"
 #include "meta/Index.h"
-#include "meta/VersionList.h"
+#include "minecraft/ModLoaderType.h"
 #include "minecraft/VanillaInstanceCreationTask.h"
 #include "ui/dialogs/NewInstanceDialog.h"
 
-CustomPage::CustomPage(NewInstanceDialog* dialog, QWidget* parent) : QWidget(parent), dialog(dialog), ui(new Ui::CustomPage)
+CustomPage::CustomPage(NewInstanceDialog* dialog, QWidget* parent) : QWidget(parent), m_dialog(dialog), m_ui(new Ui::CustomPage)
 {
-    ui->setupUi(this);
-    connect(ui->versionList, &VersionSelectWidget::selectedVersionChanged, this, &CustomPage::setSelectedVersion);
+    m_ui->setupUi(this);
+    connect(m_ui->versionList, &VersionSelectWidget::selectedVersionChanged, this, &CustomPage::setSelectedVersion);
     filterChanged();
-    connect(ui->alphaFilter, &QCheckBox::stateChanged, this, &CustomPage::filterChanged);
-    connect(ui->betaFilter, &QCheckBox::stateChanged, this, &CustomPage::filterChanged);
-    connect(ui->snapshotFilter, &QCheckBox::stateChanged, this, &CustomPage::filterChanged);
-    connect(ui->releaseFilter, &QCheckBox::stateChanged, this, &CustomPage::filterChanged);
-    connect(ui->experimentsFilter, &QCheckBox::stateChanged, this, &CustomPage::filterChanged);
-    connect(ui->refreshBtn, &QPushButton::clicked, this, &CustomPage::refresh);
+    connect(m_ui->alphaFilter, &QCheckBox::checkStateChanged, this, &CustomPage::filterChanged);
+    connect(m_ui->betaFilter, &QCheckBox::checkStateChanged, this, &CustomPage::filterChanged);
+    connect(m_ui->snapshotFilter, &QCheckBox::checkStateChanged, this, &CustomPage::filterChanged);
+    connect(m_ui->releaseFilter, &QCheckBox::checkStateChanged, this, &CustomPage::filterChanged);
+    connect(m_ui->experimentsFilter, &QCheckBox::checkStateChanged, this, &CustomPage::filterChanged);
+    connect(m_ui->refreshBtn, &QPushButton::clicked, this, &CustomPage::refresh);
 
-    connect(ui->loaderVersionList, &VersionSelectWidget::selectedVersionChanged, this, &CustomPage::setSelectedLoaderVersion);
-    connect(ui->noneFilter, &QRadioButton::toggled, this, &CustomPage::loaderFilterChanged);
-    connect(ui->forgeFilter, &QRadioButton::toggled, this, &CustomPage::loaderFilterChanged);
-    connect(ui->fabricFilter, &QRadioButton::toggled, this, &CustomPage::loaderFilterChanged);
-    connect(ui->quiltFilter, &QRadioButton::toggled, this, &CustomPage::loaderFilterChanged);
-    connect(ui->liteLoaderFilter, &QRadioButton::toggled, this, &CustomPage::loaderFilterChanged);
-    connect(ui->loaderRefreshBtn, &QPushButton::clicked, this, &CustomPage::loaderRefresh);
+    connect(m_ui->loaderVersionList, &VersionSelectWidget::selectedVersionChanged, this, &CustomPage::setSelectedLoaderVersion);
+
+    // NOTE: for some reason the ratio button group doesn't work properly if this is in the UI file
+    auto* noLoader = new QRadioButton(tr("None"), this);
+    m_ui->modLoaderLayout->addWidget(noLoader);
+    noLoader->setChecked(true);
+    connect(noLoader, &QRadioButton::toggled, this, [this](const bool toggled) {
+        if (!toggled) {
+            return;
+        }
+
+        m_selectedLoaderVersion = nullptr;
+        m_selectedLoader = ModLoaderType::Invalid;
+
+        updateLoaderList();
+    });
+    updateLoaderList();
+
+    for (const auto loader : ModLoaderType::all()) {
+        const auto componentId = loader.componentId();
+        if (!componentId.has_value()) {
+            continue;
+        }
+
+        // NOTE: the parent needs to be the same as the none filter to share the same group
+        auto* radioButton = new QRadioButton(loader.displayName(), this);
+
+        if (const auto icon = loader.icon(); icon.has_value()) {
+            radioButton->setIcon(QIcon::fromTheme(icon.value()));
+        }
+
+        m_ui->modLoaderLayout->addWidget(radioButton);
+        connect(radioButton, &QRadioButton::toggled, this, [this, loader, componentId = componentId.value()](const bool toggled) {
+            if (!toggled) {
+                return;
+            }
+
+            m_selectedLoader = loader;
+
+            auto vlist = APPLICATION->metadataIndex()->get(componentId);
+            m_ui->loaderVersionList->initialize(vlist.get());
+            m_ui->loaderVersionList->selectRecommended();
+
+            updateLoaderList();
+        });
+    }
+
+    connect(m_ui->loaderRefreshBtn, &QPushButton::clicked, this, &CustomPage::loaderRefresh);
 }
 
 void CustomPage::openedImpl()
 {
-    if (!initialized) {
+    if (!m_initialized) {
         auto vlist = APPLICATION->metadataIndex()->get("net.minecraft");
-        ui->versionList->initialize(vlist.get());
-        initialized = true;
+        m_ui->versionList->initialize(vlist.get());
+        m_initialized = true;
     } else {
         suggestCurrent();
     }
@@ -80,83 +123,71 @@ void CustomPage::openedImpl()
 
 void CustomPage::refresh()
 {
-    ui->versionList->loadList(true);
+    m_ui->versionList->loadList(true);
 }
 
 void CustomPage::loaderRefresh()
 {
-    if (ui->noneFilter->isChecked())
+    if (!m_selectedLoader.isValid()) {
         return;
-    ui->loaderVersionList->loadList(true);
+    }
+    m_ui->loaderVersionList->loadList(true);
 }
 
 void CustomPage::filterChanged()
 {
     QStringList out;
-    if (ui->alphaFilter->isChecked())
+    if (m_ui->alphaFilter->isChecked()) {
         out << "(alpha)";
-    if (ui->betaFilter->isChecked())
+    }
+    if (m_ui->betaFilter->isChecked()) {
         out << "(beta)";
-    if (ui->snapshotFilter->isChecked())
+    }
+    if (m_ui->snapshotFilter->isChecked()) {
         out << "(snapshot)";
-    if (ui->releaseFilter->isChecked())
+    }
+    if (m_ui->releaseFilter->isChecked()) {
         out << "(release)";
-    if (ui->experimentsFilter->isChecked())
+    }
+    if (m_ui->experimentsFilter->isChecked()) {
         out << "(experiment)";
+    }
     auto regexp = out.join('|');
-    ui->versionList->setFilter(BaseVersionList::TypeRole, Filters::regexp(QRegularExpression(regexp)));
+    m_ui->versionList->setFilter(BaseVersionList::TypeRole, Filters::regexp(QRegularExpression(regexp)));
 }
 
-void CustomPage::loaderFilterChanged()
+void CustomPage::updateLoaderList()
 {
-    QString minecraftVersion;
-    if (m_selectedVersion) {
-        minecraftVersion = m_selectedVersion->descriptor();
-    } else {
-        ui->loaderVersionList->setExactFilter(BaseVersionList::ParentVersionRole, "AAA");  // empty list
-        ui->loaderVersionList->setEmptyString(tr("No Minecraft version is selected."));
-        ui->loaderVersionList->setEmptyMode(VersionListView::String);
+    if (m_selectedVersion == nullptr) {
+        // HACK: empty the list
+        m_ui->loaderVersionList->setExactFilter(BaseVersionList::ParentVersionRole, "AAA");
+        m_ui->loaderVersionList->setEmptyString(tr("No Minecraft version is selected."));
+        m_ui->loaderVersionList->setEmptyMode(VersionListView::String);
         return;
-    }
-    if (ui->noneFilter->isChecked()) {
-        ui->loaderVersionList->setExactFilter(BaseVersionList::ParentVersionRole, "AAA");  // empty list
-        ui->loaderVersionList->setEmptyString(tr("No mod loader is selected."));
-        ui->loaderVersionList->setEmptyMode(VersionListView::String);
-        return;
-    } else if (ui->neoForgeFilter->isChecked()) {
-        ui->loaderVersionList->setExactFilter(BaseVersionList::ParentVersionRole, minecraftVersion);
-        m_selectedLoader = "net.neoforged";
-    } else if (ui->forgeFilter->isChecked()) {
-        ui->loaderVersionList->setExactFilter(BaseVersionList::ParentVersionRole, minecraftVersion);
-        m_selectedLoader = "net.minecraftforge";
-    } else if (ui->fabricFilter->isChecked()) {
-        // FIXME: dirty hack because the launcher is unaware of Fabric's dependencies
-        if (Version(minecraftVersion) >= Version("1.14"))  // Fabric/Quilt supported
-            ui->loaderVersionList->setExactFilter(BaseVersionList::ParentVersionRole, "");
-        else                                                                                   // Fabric/Quilt unsupported
-            ui->loaderVersionList->setExactFilter(BaseVersionList::ParentVersionRole, "AAA");  // clear list
-        m_selectedLoader = "net.fabricmc.fabric-loader";
-    } else if (ui->quiltFilter->isChecked()) {
-        // FIXME: dirty hack because the launcher is unaware of Quilt's dependencies (same as Fabric)
-        if (Version(minecraftVersion) >= Version("1.14"))  // Fabric/Quilt supported
-            ui->loaderVersionList->setExactFilter(BaseVersionList::ParentVersionRole, "");
-        else                                                                                   // Fabric/Quilt unsupported
-            ui->loaderVersionList->setExactFilter(BaseVersionList::ParentVersionRole, "AAA");  // clear list
-        m_selectedLoader = "org.quiltmc.quilt-loader";
-    } else if (ui->liteLoaderFilter->isChecked()) {
-        ui->loaderVersionList->setExactFilter(BaseVersionList::ParentVersionRole, minecraftVersion);
-        m_selectedLoader = "com.mumfrey.liteloader";
     }
 
-    auto vlist = APPLICATION->metadataIndex()->get(m_selectedLoader);
-    ui->loaderVersionList->initialize(vlist.get());
-    ui->loaderVersionList->selectRecommended();
-    ui->loaderVersionList->setEmptyString(tr("No versions are currently available for Minecraft %1").arg(minecraftVersion));
+    if (m_selectedLoader.isValid()) {
+        m_ui->loaderVersionList->setEmptyString(
+            tr("No versions are currently available for Minecraft %1.").arg(m_selectedVersion->descriptor()));
+        if (const auto minGameVersion = m_selectedLoader.minGameVersion();
+            minGameVersion.has_value() && Version(m_selectedVersion->descriptor()) < minGameVersion.value()) {
+            // HACK: empty the list
+            m_ui->loaderVersionList->setExactFilter(BaseVersionList::ParentVersionRole, "AAA");
+        } else {
+            m_ui->loaderVersionList->setExactIfPresentFilter(BaseVersionList::ParentVersionRole, m_selectedVersion->descriptor());
+        }
+        m_ui->loaderVersionList->selectRecommended();
+    } else {
+        // HACK: empty the list
+        m_ui->loaderVersionList->setExactFilter(BaseVersionList::ParentVersionRole, "AAA");
+        m_ui->loaderVersionList->setEmptyString(tr("No mod loader is selected."));
+        m_ui->loaderVersionList->setEmptyMode(VersionListView::String);
+    }
 }
 
 CustomPage::~CustomPage()
 {
-    delete ui;
+    delete m_ui;
 }
 
 bool CustomPage::shouldDisplay() const
@@ -166,42 +197,7 @@ bool CustomPage::shouldDisplay() const
 
 void CustomPage::retranslate()
 {
-    ui->retranslateUi(this);
-}
-
-BaseVersion::Ptr CustomPage::selectedVersion() const
-{
-    return m_selectedVersion;
-}
-
-BaseVersion::Ptr CustomPage::selectedLoaderVersion() const
-{
-    return m_selectedLoaderVersion;
-}
-
-QString CustomPage::selectedLoader() const
-{
-    return m_selectedLoader;
-}
-
-QString CustomPage::selectedLoaderName() const
-{
-    if (ui->neoForgeFilter->isChecked()) {
-        return ui->neoForgeFilter->text();
-    }
-    if (ui->forgeFilter->isChecked()) {
-        return ui->forgeFilter->text();
-    }
-    if (ui->fabricFilter->isChecked()) {
-        return ui->fabricFilter->text();
-    }
-    if (ui->quiltFilter->isChecked()) {
-        return ui->quiltFilter->text();
-    }
-    if (ui->liteLoaderFilter->isChecked()) {
-        return ui->liteLoaderFilter->text();
-    }
-    return QString();
+    m_ui->retranslateUi(this);
 }
 
 void CustomPage::suggestCurrent()
@@ -211,29 +207,31 @@ void CustomPage::suggestCurrent()
     }
 
     if (!m_selectedVersion) {
-        dialog->setSuggestedPack();
+        m_dialog->setSuggestedPack();
         return;
     }
 
     // There isn't a selected version if the version list is empty
-    if (ui->loaderVersionList->selectedVersion() == nullptr)
-        dialog->setSuggestedPack(m_selectedVersion->descriptor(), new VanillaCreationTask(m_selectedVersion));
-    else {
-        QString suggestedName = QString("%1 %2").arg(m_selectedVersion->descriptor(), selectedLoaderName());
-        dialog->setSuggestedPack(suggestedName, new VanillaCreationTask(m_selectedVersion, m_selectedLoader, m_selectedLoaderVersion));
+    if (m_selectedLoaderVersion == nullptr) {
+        m_dialog->setSuggestedPack(m_selectedVersion->descriptor(), new VanillaCreationTask(m_selectedVersion));
+    } else {
+        QString suggestedName = QString("%1 %2").arg(m_selectedVersion->descriptor(), m_selectedLoader.displayName());
+        const auto componentId = m_selectedLoader.componentId();
+        Q_ASSERT(componentId.has_value());
+        m_dialog->setSuggestedPack(suggestedName, new VanillaCreationTask(m_selectedVersion, componentId.value(), m_selectedLoaderVersion));
     }
-    dialog->setSuggestedIcon("default");
+    m_dialog->setSuggestedIcon("default");
 }
 
 void CustomPage::setSelectedVersion(BaseVersion::Ptr version)
 {
-    m_selectedVersion = version;
+    m_selectedVersion = std::move(version);
     suggestCurrent();
-    loaderFilterChanged();
+    updateLoaderList();
 }
 
 void CustomPage::setSelectedLoaderVersion(BaseVersion::Ptr version)
 {
-    m_selectedLoaderVersion = version;
+    m_selectedLoaderVersion = std::move(version);
     suggestCurrent();
 }

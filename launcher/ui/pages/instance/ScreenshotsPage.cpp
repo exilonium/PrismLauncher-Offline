@@ -58,17 +58,22 @@
 #include <Application.h>
 #include "settings/SettingsObject.h"
 
+#include "ui/GuiUtil.h"
 #include "ui/dialogs/CustomMessageBox.h"
 #include "ui/dialogs/ProgressDialog.h"
 
 #include "net/NetJob.h"
-#include "screenshots/ImgurAlbumCreation.h"
-#include "screenshots/ImgurUpload.h"
+#include "screenshots/ImgurAPI.h"
 #include "tasks/SequentialTask.h"
 
 #include <DesktopServices.h>
 #include <FileSystem.h>
 #include "RWStorage.h"
+
+// HACK(@getchoo): Required so MSVC doesn't try to steal our precious variable names
+#if defined(Q_OS_WIN) && defined(small)
+#undef small
+#endif
 
 class ScreenshotsFSModel : public QFileSystemModel {
    public:
@@ -414,7 +419,7 @@ void ScreenshotsPage::on_actionUpload_triggered()
                    .arg(baseUrl.host());
     }
 
-    auto response = CustomMessageBox::selectable(this, "Confirm Upload", text, QMessageBox::Warning, QMessageBox::Yes | QMessageBox::No,
+    auto response = CustomMessageBox::selectable(this, tr("Confirm Upload"), text, QMessageBox::Warning, QMessageBox::Yes | QMessageBox::No,
                                                  QMessageBox::No)
                         ->exec();
 
@@ -426,13 +431,14 @@ void ScreenshotsPage::on_actionUpload_triggered()
     auto job = NetJob::Ptr(new NetJob("Screenshot Upload", APPLICATION->network()));
 
     ProgressDialog dialog(this);
-    dialog.setSkipButton(true, tr("Abort"));
+    dialog.showSkipButton();
 
     if (selection.size() < 2) {
         auto item = selection.at(0);
         auto info = m_model->fileInfo(item);
         auto screenshot = std::make_shared<ScreenShot>(info);
-        job->addNetAction(ImgurUpload::make(screenshot));
+        auto [uploadRequest, result] = ImgurAPI::makeUpload(screenshot);
+        job->addNetAction(uploadRequest);
 
         connect(job.get(), &Task::failed, this, [this](const QString& reason) {
             CustomMessageBox::selectable(this, tr("Failed to upload screenshots!"), reason, QMessageBox::Critical)->show();
@@ -441,7 +447,7 @@ void ScreenshotsPage::on_actionUpload_triggered()
         m_uploadActive = true;
 
         if (dialog.execWithTask(job.get()) == QDialog::Accepted) {
-            auto link = screenshot->m_url;
+            auto link = *result;
             QClipboard* clipboard = QApplication::clipboard();
             qDebug() << "ImgurUpload link" << link;
             clipboard->setText(link);
@@ -460,12 +466,12 @@ void ScreenshotsPage::on_actionUpload_triggered()
         auto info = m_model->fileInfo(item);
         auto screenshot = std::make_shared<ScreenShot>(info);
         uploaded.push_back(screenshot);
-        job->addNetAction(ImgurUpload::make(screenshot));
+        auto uploadRequest = ImgurAPI::makeUpload(screenshot).first;
+        job->addNetAction(uploadRequest);
     }
     SequentialTask task;
     auto albumTask = NetJob::Ptr(new NetJob("Imgur Album Creation", APPLICATION->network()));
-    auto imgurResult = std::make_shared<ImgurAlbumCreation::Result>();
-    auto imgurAlbum = ImgurAlbumCreation::make(imgurResult, uploaded);
+    auto [imgurAlbum, result] = ImgurAPI::makeAlbum(uploaded);
     albumTask->addNetAction(imgurAlbum);
     task.addTask(job);
     task.addTask(albumTask);
@@ -476,10 +482,10 @@ void ScreenshotsPage::on_actionUpload_triggered()
 
     m_uploadActive = true;
     if (dialog.execWithTask(&task) == QDialog::Accepted) {
-        if (imgurResult->id.isEmpty()) {
+        if (result->id.isEmpty()) {
             CustomMessageBox::selectable(this, tr("Failed to upload screenshots!"), tr("Unknown error"), QMessageBox::Warning)->exec();
         } else {
-            auto link = QString("https://imgur.com/a/%1").arg(imgurResult->id);
+            auto link = QString("https://imgur.com/a/%1").arg(result->id);
             qDebug() << "ImgurUpload link" << link;
             QClipboard* clipboard = QApplication::clipboard();
             clipboard->setText(link);
@@ -533,15 +539,16 @@ void ScreenshotsPage::on_actionDelete_triggered()
     const qsizetype count = selected.size();
     QString text;
     if (count > 1) {
-        text = tr("You are about to delete %1 screenshots.\n"
-                  "This may be permanent and they will be gone from the folder.\n\n"
-                  "Are you sure?")
-                   .arg(count);
+        text = tr("You are about to delete %n screenshots.\n"
+                  "These screenshots will be sent to your %1 if possible - if not they will be permanently deleted!\n\n"
+                  "Are you sure?",
+                  "", static_cast<int>(count))
+                   .arg(GuiUtil::trashName());
     } else {
-        text =
-            tr("You are about to delete the selected screenshot.\n"
-               "This may be permanent and it will be gone from the folder.\n\n"
-               "Are you sure?");
+        text = tr("You are about to delete the selected screenshot.\n"
+                  "This screenshot will be sent to your %2 if possible - if not it will be permanently deleted!\n\n"
+                  "Are you sure?")
+                   .arg(GuiUtil::trashName());
     }
 
     const auto response =
@@ -588,16 +595,6 @@ void ScreenshotsPage::openedImpl()
             ui->listView->setModel(nullptr);
         }
     }
-
-    const auto setting_name = QString("WideBarVisibility_%1").arg(id());
-    m_wide_bar_setting = APPLICATION->settings()->getOrRegisterSetting(setting_name);
-
-    ui->toolBar->setVisibilityState(QByteArray::fromBase64(m_wide_bar_setting->get().toString().toUtf8()));
-}
-
-void ScreenshotsPage::closedImpl()
-{
-    m_wide_bar_setting->set(QString::fromUtf8(ui->toolBar->getVisibilityState().toBase64()));
 }
 
 #include "ScreenshotsPage.moc"

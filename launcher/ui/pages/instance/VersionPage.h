@@ -57,15 +57,12 @@ class VersionPage : public QMainWindow, public BasePage {
    public:
     explicit VersionPage(MinecraftInstance* inst, QWidget* parent = 0);
     virtual ~VersionPage();
-    virtual QString displayName() const override { return tr("Version"); }
-    virtual QIcon icon() const override;
-    virtual QString id() const override { return "version"; }
-    virtual QString helpPage() const override { return "Instance-Version"; }
-    virtual bool shouldDisplay() const override;
+    QString displayName() const override { return tr("Version"); }
+    QIcon icon() const override;
+    QString id() const override { return "version"; }
+    QString helpPage() const override { return "Instance-Version"; }
+    bool shouldDisplay() const override;
     void retranslate() override;
-
-    void openedImpl() override;
-    void closedImpl() override;
 
    private slots:
     void on_actionChange_version_triggered();
@@ -109,13 +106,11 @@ class VersionPage : public QMainWindow, public BasePage {
     MinecraftInstance* m_inst;
     int currentIdx = 0;
 
-    std::shared_ptr<Setting> m_wide_bar_setting = nullptr;
-
    public slots:
     void versionCurrent(const QModelIndex& current, const QModelIndex& previous);
 
    private slots:
-    void onGameUpdateError(QString error);
+    void onGameUpdateError(const QString& error);
     void packageCurrent(const QModelIndex& current, const QModelIndex& previous);
     void showContextMenu(const QPoint& pos);
     void onFilterTextChanged(const QString& newContents);

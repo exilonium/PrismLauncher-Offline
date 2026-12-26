@@ -45,8 +45,8 @@ class DataPackFolderModel : public ResourceFolderModel {
    public:
     enum Columns : std::uint8_t {
         ActiveColumn = 0,
-        ImageColumn,
         NameColumn,
+        VersionColumn,
         PackFormatColumn,
         DateColumn,
         SizeColumn,
@@ -54,7 +54,11 @@ class DataPackFolderModel : public ResourceFolderModel {
         NumColumns
     };
 
-    explicit DataPackFolderModel(const QString& dir, MinecraftInstance* instance, bool isIndexed, bool createDir, QObject* parent = nullptr);
+    explicit DataPackFolderModel(const QString& dir,
+                                 MinecraftInstance* instance,
+                                 bool isIndexed,
+                                 bool createDir,
+                                 QObject* parent = nullptr);
 
     QString id() const override { return "datapacks"; }
 
@@ -65,6 +69,8 @@ class DataPackFolderModel : public ResourceFolderModel {
 
     [[nodiscard]] Resource* createResource(const QFileInfo& file) override;
     [[nodiscard]] Task* createParseTask(Resource& /*unused*/) override;
+
+    bool supportsImage() const override { return true; }
 
     RESOURCE_HELPERS(DataPack)
 };

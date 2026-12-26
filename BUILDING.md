@@ -6,14 +6,14 @@ This guide covers how to build Prism Launcher (Offline) from source.
 
 All platforms require:
 
-- **CMake** 3.25 or newer
-- **Qt 6.4** or newer (Core, Widgets, Concurrent, Network, Xml, NetworkAuth, OpenGL)
+- **CMake** 3.25 or newer (3.28+ if using `CMakePresets.json`)
+- **Qt 6.8** or newer (Core, Widgets, Concurrent, Network, Xml, NetworkAuth, OpenGL)
 - **Java Development Kit** (for building the Java-based launcher component)
 - **Git**
 
 ### Linux
 
-Install the following dependencies (package names may vary by distro):
+Install the following dependencies (package names may vary by distro; `gamemode` is optional):
 
 On **Arch Linux**:
 
@@ -35,22 +35,21 @@ sudo dnf install cmake ninja-build qt6-qtbase-devel extra-cmake-modules cmark-de
 
 ### macOS
 
-Install [Xcode](https://developer.apple.com/xcode/) and [vcpkg](https://vcpkg.io/), then:
+Install [Xcode](https://developer.apple.com/xcode/), then:
 
 ```sh
 brew install cmake ninja
 ```
 
-Set the `VCPKG_ROOT` environment variable to your vcpkg installation directory.
+Dependencies are managed via the pinned `cmake/vcpkg` submodule when using CMake presets.
 
 ### Windows
 
 - [Visual Studio 2022](https://visualstudio.microsoft.com/) (with C++ workload) **or** [MinGW-w64](https://www.mingw-w64.org/)
 - [CMake](https://cmake.org/download/)
 - [Ninja](https://ninja-build.org/)
-- [vcpkg](https://vcpkg.io/) (required for MSVC builds)
 
-Set the `VCPKG_ROOT` environment variable to your vcpkg installation directory for MSVC builds.
+Dependencies are managed via the pinned `cmake/vcpkg` submodule when using CMake presets.
 
 ---
 
@@ -73,41 +72,27 @@ git submodule update --init --recursive
 
 ### Using CMake Presets (recommended)
 
-This project ships with `CMakePresets.json` for common configurations.
+This project ships with `CMakePresets.json` (requires CMake 3.28+) using `Ninja Multi-Config` and the pinned `cmake/vcpkg` submodule.
 
-#### Linux (CMake Preset)
+#### Default preset
 
 ```sh
-cmake --preset linux
-cmake --build build --preset linux
+cmake --preset default
+cmake --build --preset default --config Release
 ```
 
-#### macOS (CMake Preset)
+For CI-equivalent builds (warnings as errors enabled):
 
 ```sh
-cmake --preset macos
-cmake --build build --preset macos
+cmake --preset ci
+cmake --build --preset ci --config Release
 ```
 
-For a Universal Binary (x86\_64 + arm64):
+For AddressSanitizer and `clang-tidy`:
 
 ```sh
-cmake --preset macos_universal
-cmake --build build --preset macos_universal
-```
-
-#### Windows (MinGW)
-
-```sh
-cmake --preset windows_mingw
-cmake --build build --preset windows_mingw
-```
-
-#### Windows (MSVC)
-
-```sh
-cmake --preset windows_msvc
-cmake --build build --preset windows_msvc
+cmake --preset asan-tidy
+cmake --build --preset asan-tidy --config Debug
 ```
 
 ---
@@ -129,7 +114,9 @@ cmake --build . --parallel
 | --- | --- | --- |
 | `Launcher_QT_VERSION_MAJOR` | `6` | Major Qt version to build against |
 | `Launcher_ENABLE_JAVA_DOWNLOADER` | `ON` (Win/macOS), `OFF` (Linux) | Build the Java downloader feature |
+| `Launcher_ENABLE_GAMEMODE` | Auto-detected (Linux) | Enable Feral GameMode support |
 | `Launcher_USE_PCH` | `ON` | Use precompiled headers |
+| `Launcher_WARNING_AS_ERROR` | `OFF` | Treat compiler/linker warnings as errors |
 | `ENABLE_LTO` | `OFF` | Enable Link Time Optimization |
 | `BUILD_TESTING` | `ON` | Build the test suite |
 | `DEBUG_ADDRESS_SANITIZER` | `OFF` | Enable AddressSanitizer in debug builds |
@@ -154,10 +141,8 @@ cmake --install build --prefix /path/to/install --component portable
 ## Running Tests
 
 ```sh
-ctest --preset linux          # Linux
-ctest --preset macos          # macOS
-ctest --preset windows_mingw  # Windows (MinGW)
-ctest --preset windows_msvc   # Windows (MSVC)
+ctest --preset default --build-config Release
+ctest --preset ci --build-config Debug
 ```
 
 Or manually from the build directory:
@@ -181,5 +166,5 @@ ctest --output-on-failure
 
 - **Qt not found**: Make sure `Qt6_DIR` or `CMAKE_PREFIX_PATH` points to your Qt 6 installation.
 - **ECM (Extra CMake Modules) not found**: Install `extra-cmake-modules` from your package manager.
-- **vcpkg issues on Windows/macOS**: Ensure `VCPKG_ROOT` is set and you have run `vcpkg install` inside the repo (vcpkg manifest mode is used).
+- **vcpkg issues**: Run `git submodule update --init --recursive` to ensure the pinned `cmake/vcpkg` submodule is checked out.
 - **Submodule errors**: Run `git submodule update --init --recursive` to ensure all submodules are checked out.

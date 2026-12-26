@@ -16,11 +16,6 @@ namespace {
 
 ResourceDownload::ResourceDescriptor prepareResourcePackDescriptor()
 {
-    QMap<QString, QString> urlHandlers;
-    urlHandlers.insert(QRegularExpression::anchoredPattern(R"((?:www\.)?modrinth\.com\/resourcepack\/([^\/]+)\/?)"), "modrinth");
-    urlHandlers.insert(QRegularExpression::anchoredPattern(R"((?:www\.)?curseforge\.com\/minecraft\/texture-packs\/([^\/]+)\/?)"),
-                       "curseforge");
-    urlHandlers.insert(QRegularExpression::anchoredPattern(R"(minecraft\.curseforge\.com\/projects\/([^\/]+)\/?)"), "curseforge");
     return {
         .helpPage = {},
         //: The singular version of 'texture packs'
@@ -29,7 +24,6 @@ ResourceDownload::ResourceDescriptor prepareResourcePackDescriptor()
         .resourcesString = QObject::tr("texture packs"),
         .supportsFiltering = false,
         .isIndexed = true,
-        .urlHandlers = urlHandlers,
     };
 }
 }  // namespace
@@ -44,7 +38,7 @@ TexturePackResourcePage::TexturePackResourcePage(ResourceDownloadDialog* dialog,
 {
     m_model = model;
     if (!m_model) {
-        m_model = new TexturePackResourceModel(instance, api, debugName(), metaEntryBase());
+        m_model = new TexturePackResourceModel(getDialog()->getBaseModel(), api, debugName(), metaEntryBase());
     }
     m_ui->packView->setModel(m_model);
 

@@ -35,12 +35,16 @@
 
 #pragma once
 
-#include <cstdint>
-
 #include <QDateTime>
 #include <QFileInfo>
+#include <QIcon>
 #include <QObject>
+#include <QPixmap>
+#include <QPixmapCache>
 #include <QPointer>
+#include <Qt>
+#include <cstdint>
+#include <functional>
 #include <memory>
 
 #include "MetadataHandler.h"
@@ -90,16 +94,18 @@ enum class EnableAction : std::uint8_t { ENABLE, DISABLE, TOGGLE };
  *
  *  Subclass it to add additional data / behavior, such as Mods or Resource packs.
  */
-class Resource {
+class Resource : public QObject {
+    Q_OBJECT
+
    public:
     Resource(const Resource&) = delete;
     Resource& operator=(const Resource&) = delete;
 
    public:
     using Ptr = std::shared_ptr<Resource>;
-    Resource(const QFileInfo& fileInfo);
+    explicit Resource(const QFileInfo& fileInfo);
 
-    Resource(const QString& filePath) : Resource(QFileInfo(filePath)) {}
+    explicit Resource(const QString& filePath) : Resource(QFileInfo(filePath)) {}
 
     virtual ~Resource() = default;
 
@@ -111,7 +117,6 @@ class Resource {
     auto internalId() const -> QString { return m_internalId; }
     auto type() const -> ResourceType { return m_type; }
     bool enabled() const { return m_enabled; }
-    auto getOriginalFileName() const -> QString;
     QString sizeStr() const { return m_sizeStr; }
     qint64 sizeInfo() const { return m_sizeInfo; }
 
@@ -122,7 +127,9 @@ class Resource {
     auto metadata() -> std::shared_ptr<Metadata::ModStruct> { return m_metadata; }
     auto metadata() const -> std::shared_ptr<const Metadata::ModStruct> { return m_metadata; }
     auto provider() const -> QString;
+    virtual auto version() const -> QString;
     virtual auto homepage() const -> QString;
+    bool lockUpdate() const;
 
     void setStatus(ResourceStatus status) { m_status = status; }
     void setMetadata(std::shared_ptr<Metadata::ModStruct>&& metadata);
@@ -183,6 +190,15 @@ class Resource {
 
     bool isMoreThanOneHardLink() const;
 
+    virtual QPixmap icon(QSize /*size*/) const { return {}; }
+
+    virtual QIcon fallbackIcon() const { return {}; }
+
+    virtual void loadIcon() {}
+
+   signals:
+    void iconChanged();
+
    protected:
     /* The file corresponding to this resource. */
     QFileInfo m_fileInfo{};
@@ -214,4 +230,22 @@ class Resource {
     QString m_sizeStr;
     qint64 m_sizeInfo = 0;
     std::uintmax_t m_hardLinkCount = 0;
+};
+
+class ResourceIconCache : public QObject {
+    Q_OBJECT
+
+   public:
+    void loadIcon(std::function<QPixmap()> load);
+
+    QPixmap icon(QSize size) const;
+
+   signals:
+    void iconLoaded();
+
+   private:
+    QPixmapCache::Key m_cacheKey;
+    bool m_wasEverUsed = false;
+    bool m_wasReadAttempt = false;
+    bool m_isLoading = false;
 };

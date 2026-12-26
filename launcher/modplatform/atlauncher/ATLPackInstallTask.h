@@ -94,16 +94,17 @@ class PackInstallTask : public InstanceTask {
     void executeTask() override;
 
    private slots:
-    void onDownloadSucceeded(QByteArray* responsePtr);
+    void onDownloadSucceeded(ATLauncher::PackVersion* responsePtr);
     void onDownloadFailed(QString reason);
     void onDownloadAborted();
 
     void onModsDownloaded();
     void onModsExtracted();
 
+    void onLoaderListLoaded();
+
    private:
     QString getDirForModType(ModType type, const QString& raw);
-    QString getVersionForLoader(const QString& uid);
     static QString detectLibrary(const VersionLibrary& library);
 
     bool createLibrariesComponent(const QString& instanceRoot, PackProfile* profile);
@@ -113,38 +114,45 @@ class PackInstallTask : public InstanceTask {
     void installConfigs();
     void extractConfigs();
     void downloadMods();
-    bool extractMods(const QMap<QString, VersionMod>& toExtract,
+    Result<> extractMods(const QMap<QString, VersionMod>& toExtract,
                      const QMap<QString, VersionMod>& toDecomp,
                      const QMap<QString, QString>& toCopy);
     void install();
+    void finishInstall(const QString& loaderVersion);
+
+    Result<QString> pickLoaderVersion(const Meta::VersionList::Ptr& vlist);
 
    private:
     UserInteractionSupport* m_support;
 
-    bool abortable = false;
+    bool m_abortable = false;
 
-    NetJob::Ptr jobPtr;
+    NetJob::Ptr m_jobPtr;
 
-    InstallMode m_install_mode;
-    QString m_pack_name;
-    QString m_pack_safe_name;
-    QString m_version_name;
+    QString m_loaderUid;
+
+    InstallMode m_installMode;
+    QString m_packName;
+    QString m_packSafeName;
+    QString m_versionName;
     PackVersion m_version;
 
-    QMap<QString, VersionMod> modsToExtract;
-    QMap<QString, VersionMod> modsToDecomp;
-    QMap<QString, QString> modsToCopy;
+    QMap<QString, VersionMod> m_modsToExtract;
+    QMap<QString, VersionMod> m_modsToDecomp;
+    QMap<QString, QString> m_modsToCopy;
 
-    QString archivePath;
-    QStringList jarmods;
-    Meta::Version::Ptr minecraftVersion;
-    QMap<QString, Meta::Version::Ptr> componentsToInstall;
+    QString m_archivePath;
+    QStringList m_jarmods;
+    Meta::Version::Ptr m_minecraftVersion;
+    QMap<QString, Meta::Version::Ptr> m_componentsToInstall;
 
-    QFuture<std::optional<QStringList>> m_extractFuture;
-    QFutureWatcher<std::optional<QStringList>> m_extractFutureWatcher;
+    QFuture<Result<QStringList>> m_extractFuture;
+    QFutureWatcher<Result<QStringList>> m_extractFutureWatcher;
 
-    QFuture<bool> m_modExtractFuture;
-    QFutureWatcher<bool> m_modExtractFutureWatcher;
+    QFuture<Result<>> m_modExtractFuture;
+    QFutureWatcher<Result<>> m_modExtractFutureWatcher;
+
+    std::unique_ptr<MinecraftInstance> m_instance;
 };
 
 }  // namespace ATLauncher

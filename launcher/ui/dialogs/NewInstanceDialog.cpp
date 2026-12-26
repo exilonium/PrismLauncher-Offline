@@ -35,6 +35,10 @@
  */
 
 #include "NewInstanceDialog.h"
+#include "Json.h"
+#ifdef Q_OS_WIN
+#include "StringUtils.h"
+#endif
 #include "Application.h"
 #include "ui/pages/modplatform/ModpackProviderBasePage.h"
 #include "ui/pages/modplatform/import_ftb/ImportFTBPage.h"
@@ -49,7 +53,10 @@
 #include "VersionSelectDialog.h"
 #include "ui/dialogs/CustomMessageBox.h"
 
+#include <QCheckBox>
 #include <QDialogButtonBox>
+#include <QDir>
+#include <QDirListing>
 #include <QFileDialog>
 #include <QLayout>
 #include <QPushButton>
@@ -109,7 +116,43 @@ NewInstanceDialog::NewInstanceDialog(const QString& initialGroup,
     m_container->layout()->setContentsMargins(0, 0, 0, 0);
     ui->verticalLayout->insertWidget(2, m_container);
 
-    m_container->addButtons(m_buttons);
+    m_copyTemplateDirCheckbox = new QCheckBox(this);
+    m_copyTemplateDirCheckbox->setText(tr("Use instance template"));
+
+    QString templateDir = APPLICATION->settings()->get("TemplateDir").toString();
+    if (templateDir.isEmpty() || !QDir(templateDir).exists()) {
+        m_copyTemplateDirCheckbox->setChecked(false);
+        m_copyTemplateDirCheckbox->setEnabled(false);
+        m_copyTemplateDirCheckbox->setToolTip(tr("Template directory does not exist."));
+    } else {
+        m_copyTemplateDirCheckbox->setChecked(true);
+        m_copyTemplateDirCheckbox->setEnabled(true);
+
+#ifdef Q_OS_WIN
+        // iterate over files in template directory to only show symlink disclamier when symlinks are actually present
+        bool containsSymlink = false;
+        auto flags = QDirListing::IteratorFlag::Recursive | QDirListing::IteratorFlag::IncludeHidden;
+        for (const auto& entry : QDirListing(templateDir, flags)) {
+            auto path = entry.absoluteFilePath();
+            if (std::filesystem::is_symlink(StringUtils::toStdString(path))) {
+                containsSymlink = true;
+                break;
+            }
+        }
+        if (containsSymlink) {
+            m_copyTemplateDirCheckbox->setIcon(style()->standardIcon(QStyle::SP_VistaShield));
+            m_copyTemplateDirCheckbox->setToolTip(tr("On Windows, symbolic links may require admin permission to create."));
+        }
+#endif
+    }
+
+    auto* checkboxButtonsContainer = new QVBoxLayout(this);
+    checkboxButtonsContainer->addWidget(m_copyTemplateDirCheckbox);
+    checkboxButtonsContainer->setAlignment(m_copyTemplateDirCheckbox, Qt::AlignRight);
+
+    checkboxButtonsContainer->addWidget(m_buttons);
+    m_container->addButtons(checkboxButtonsContainer);
+
     connect(m_container, &PageContainer::selectedPageChanged, this, [this](BasePage* /*previous*/, BasePage* /*selected*/) {
         m_buttons->button(QDialogButtonBox::Ok)->setEnabled(m_creationTask && !instName().isEmpty());
     });
@@ -136,9 +179,19 @@ NewInstanceDialog::NewInstanceDialog(const QString& initialGroup,
 
     if (!url.isEmpty()) {
         QUrl actualUrl(url);
-        m_container->selectPage("import");
-        m_importPage->setUrl(url);
-        m_importPage->setExtraInfo(extraInfo);
+        const auto packId = extraInfo.value("pack_id");
+        if (actualUrl.scheme().compare("modrinth", Qt::CaseInsensitive) == 0 && !packId.isEmpty()) {
+            auto* page = dynamic_cast<ModrinthPage*>(m_container->getPage("modrinth"));
+            if (page) {
+                m_searchTerm = "#" + packId;
+                page->setSearchTerm(m_searchTerm);
+                m_container->selectPage(page->id());
+            }
+        } else {
+            m_container->selectPage("import");
+            m_importPage->setUrl(url);
+            m_importPage->setExtraInfo(extraInfo);
+        }
     }
 
     updateDialogState();
@@ -233,7 +286,8 @@ void NewInstanceDialog::refreshInstDirBox()
 
     auto instDir = APPLICATION->settings()->get("InstanceDir").toString();
     addAccessibleDir(instDir, tr("Default (%1)").arg(instDir));
-    for (const auto& dir : APPLICATION->settings()->get("AdditionalInstanceDirs").toStringList()) {
+    const auto instDirs = Json::toStringList(APPLICATION->settings()->get("AdditionalInstanceDirs").toString());
+    for (const auto& dir : instDirs) {
         addAccessibleDir(dir, {});
     }
 
@@ -301,12 +355,14 @@ void NewInstanceDialog::setSuggestedIconFromFile(const QString& path, const QStr
 
 void NewInstanceDialog::setSuggestedIcon(const QString& key)
 {
+    m_importIcon = false;
+
     if (key == "default") {
+        ui->iconButton->setIcon(APPLICATION->icons()->getIcon(m_instIconKey));
         return;
     }
 
     auto icon = APPLICATION->icons()->getIcon(key);
-    m_importIcon = false;
 
     ui->iconButton->setIcon(icon);
 }
@@ -321,6 +377,7 @@ InstanceTask* NewInstanceDialog::extractTask()
     extracted->setGroup(instGroup());
     extracted->setIcon(iconKey());
     extracted->setTargetDir(instDir());
+    extracted->setCopyTemplateDir(copyTemplateDir());
     return extracted;
 }
 
@@ -344,6 +401,11 @@ QString NewInstanceDialog::instName() const
         return result;
     }
     return QString();
+}
+
+bool NewInstanceDialog::copyTemplateDir() const
+{
+    return m_copyTemplateDirCheckbox->isChecked();
 }
 
 QString NewInstanceDialog::instGroup() const

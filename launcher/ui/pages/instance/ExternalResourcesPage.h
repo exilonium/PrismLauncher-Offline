@@ -5,7 +5,6 @@
 
 #include "Application.h"
 #include "minecraft/MinecraftInstance.h"
-#include "settings/Setting.h"
 #include "ui/pages/BasePage.h"
 
 class ResourceFolderModel;
@@ -21,15 +20,16 @@ class ExternalResourcesPage : public QMainWindow, public BasePage {
 
    public:
     explicit ExternalResourcesPage(MinecraftInstance* instance, ResourceFolderModel* model, QWidget* parent = nullptr);
-    virtual ~ExternalResourcesPage();
+    ~ExternalResourcesPage() override;
 
-    virtual QString displayName() const override = 0;
-    virtual QIcon icon() const override = 0;
-    virtual QString id() const override = 0;
-    virtual QString helpPage() const override = 0;
+    QString displayName() const override = 0;
+    QIcon icon() const override = 0;
+    QString id() const override = 0;
+    QString helpPage() const override = 0;
 
-    virtual bool shouldDisplay() const override = 0;
-    QString extraHeaderInfoString();
+    bool apply() override;
+
+    bool shouldDisplay() const override = 0;
 
     void openedImpl() override;
     void closedImpl() override;
@@ -37,13 +37,14 @@ class ExternalResourcesPage : public QMainWindow, public BasePage {
     void retranslate() override;
 
    protected:
+    bool event(QEvent* ev) override;
     bool eventFilter(QObject* obj, QEvent* ev) override;
-    bool listFilter(QKeyEvent* ev);
+    bool listFilter(QKeyEvent* keyEvent);
     QMenu* createPopupMenu() override;
 
    public slots:
     virtual void updateActions();
-    virtual void updateFrame(const QModelIndex& current, const QModelIndex& previous);
+    virtual void updateFrame(const QModelIndex& current);
 
    protected slots:
     void itemActivated(const QModelIndex& index);
@@ -61,18 +62,23 @@ class ExternalResourcesPage : public QMainWindow, public BasePage {
     virtual void viewFolder();
     virtual void viewConfigs();
 
-    void ShowContextMenu(const QPoint& pos);
-    void ShowHeaderContextMenu(const QPoint& pos);
+    void showContextMenu(const QPoint& pos);
+    void showHeaderContextMenu(const QPoint& pos);
+
+    void lockUpdates();
+    void unlockUpdates();
+
+   private:
+    void updateCounts();
+    void resizeEnabledColumn();
 
    protected:
     MinecraftInstance* m_instance = nullptr;
 
-    Ui::ExternalResourcesPage* ui = nullptr;
+    Ui::ExternalResourcesPage* m_ui = nullptr;
     ResourceFolderModel* m_model;
     QSortFilterProxyModel* m_filterModel = nullptr;
 
     QString m_fileSelectionFilter;
     QString m_viewFilter;
-
-    std::shared_ptr<Setting> m_wide_bar_setting = nullptr;
 };

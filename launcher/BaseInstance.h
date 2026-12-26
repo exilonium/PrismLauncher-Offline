@@ -36,7 +36,6 @@
  */
 
 #pragma once
-#include <cassert>
 
 #include <QDataStream>
 #include <QDateTime>
@@ -45,20 +44,21 @@
 #include <QObject>
 #include <QProcess>
 #include <QSet>
+#include <cassert>
 #include <cstdint>
+
 #include "QObjectPtr.h"
-
-#include "settings/SettingsObject.h"
-
-#include "minecraft/auth/MinecraftAccount.h"
-
 #include "RuntimeContext.h"
+#include "minecraft/auth/MinecraftAccount.h"
 #include "minecraft/launch/MinecraftTarget.h"
+#include "settings/SettingsObject.h"
+#include "tasks/Task.h"
 
-class QDir;
-class Task;
-class LaunchTask;
 class BaseInstance;
+class InstanceWindow;
+class LaunchTask;
+class LaunchController;
+class QDir;
 
 /// Shortcut saving target representations
 enum class ShortcutTarget : std::uint8_t { Desktop, Applications, Other };
@@ -95,8 +95,7 @@ class BaseInstance : public QObject {
     };
 
    public:
-    /// virtual destructor to make sure the destruction is COMPLETE
-    ~BaseInstance() override = default;
+    ~BaseInstance() override;
 
     virtual void saveNow() = 0;
 
@@ -154,6 +153,7 @@ class BaseInstance : public QObject {
     QString notes() const;
     void setNotes(const QString& val);
 
+    QString getPreLoadCommand();
     QString getPreLaunchCommand();
     QString getPostExitCommand();
     QString getWrapperCommand();
@@ -204,6 +204,14 @@ class BaseInstance : public QObject {
     /// returns the current launch task (if any)
     LaunchTask* getLaunchTask();
 
+    LaunchController* launchController() { return m_launchController.get(); }
+
+    void setLaunchController(std::unique_ptr<LaunchController> controller);
+
+    InstanceWindow* window() { return m_window; }
+
+    void setWindow(InstanceWindow* window) { m_window = window; }
+
     /*!
      * Create envrironment variables for running the instance
      */
@@ -231,15 +239,6 @@ class BaseInstance : public QObject {
     {
         if (m_hasBrokenVersion != value) {
             m_hasBrokenVersion = value;
-            emit propertiesChanged();
-        }
-    }
-
-    bool hasUpdateAvailable() const { return m_hasUpdate; }
-    void setUpdateAvailable(bool value)
-    {
-        if (m_hasUpdate != value) {
-            m_hasUpdate = value;
             emit propertiesChanged();
         }
     }
@@ -279,10 +278,10 @@ class BaseInstance : public QObject {
    protected:
     void changeStatus(Status newStatus);
 
-    SettingsObject* globalSettings() const { return m_global_settings; }
+    SettingsObject* globalSettings() const { return m_globalSettings; }
 
-    bool isSpecificSettingsLoaded() const { return m_specific_settings_loaded; }
-    void setSpecificSettingsLoaded(bool loaded) { m_specific_settings_loaded = loaded; }
+    bool isSpecificSettingsLoaded() const { return m_specificSettingsLoaded; }
+    void setSpecificSettingsLoaded(bool loaded) { m_specificSettingsLoaded = loaded; }
 
    signals:
     /*!
@@ -314,11 +313,13 @@ class BaseInstance : public QObject {
     QString m_uuid;
     Status m_status = Status::Present;
     bool m_crashed = false;
-    bool m_hasUpdate = false;
     bool m_hasBrokenVersion = false;
 
-    SettingsObject* m_global_settings;
-    bool m_specific_settings_loaded = false;
+    SettingsObject* m_globalSettings;
+    bool m_specificSettingsLoaded = false;
+
+    std::unique_ptr<LaunchController> m_launchController;
+    InstanceWindow* m_window = nullptr;
 };
 
 Q_DECLARE_METATYPE(shared_qobject_ptr<BaseInstance>)

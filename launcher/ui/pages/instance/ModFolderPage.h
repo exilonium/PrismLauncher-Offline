@@ -61,14 +61,14 @@ class ModFolderPage : public ExternalResourcesPage {
     virtual bool shouldDisplay() const override;
 
    public slots:
-    void updateFrame(const QModelIndex& current, const QModelIndex& previous) override;
+    void updateFrame(const QModelIndex& current) override;
 
    private slots:
     void removeItems(const QItemSelection& selection) override;
 
     void downloadMods();
     void downloadDialogFinished(int result);
-    void updateMods(bool includeDeps = false);
+    void updateMods(bool includeDeps = false, std::vector<ModPlatform::IndexedVersionType> releaseTypes = {});
     void deleteModMetadata();
     void exportModMetadata();
     void changeModVersion();

@@ -25,10 +25,15 @@
 #include <utility>
 
 #include "Application.h"
+#include "BaseInstance.h"
 #include "ResourceDownloadTask.h"
 
 #include "minecraft/PackProfile.h"
+#include "minecraft/mod/DataPackFolderModel.h"
 #include "minecraft/mod/ModFolderModel.h"
+#include "minecraft/mod/ResourcePackFolderModel.h"
+#include "minecraft/mod/ShaderPackFolderModel.h"
+#include "minecraft/mod/TexturePackFolderModel.h"
 
 #include "minecraft/mod/tasks/GetModDependenciesTask.h"
 #include "modplatform/ModIndex.h"
@@ -54,9 +59,9 @@ ResourceDownloadDialog::ResourceDownloadDialog(QWidget* parent,
                                                QString geometrySaveKey,
                                                bool suppressInitialSearch)
     : QDialog(parent)
-    , m_base_model(baseModel)
+    , m_baseModel(baseModel)
     , m_buttons(QDialogButtonBox::Help | QDialogButtonBox::Ok | QDialogButtonBox::Cancel)
-    , m_vertical_layout(this)
+    , m_verticalLayout(this)
     , m_suppressInitialSearch(suppressInitialSearch)
     , m_instance(instance)
     , m_resourcesString(std::move(resourcesString))
@@ -108,9 +113,9 @@ void ResourceDownloadDialog::reject()
     auto selected = getTasks();
     if (selected.count() > 0) {
         auto reply = CustomMessageBox::selectable(this, tr("Confirmation Needed"),
-                                                  tr("You have %1 selected resources.\n"
-                                                     "Are you sure you want to close this dialog?")
-                                                      .arg(selected.count()),
+                                                  tr("You have %n selected resources.\n"
+                                                     "Are you sure you want to close this dialog?",
+                                                     "", selected.count()),
                                                   QMessageBox::Question, QMessageBox::Yes | QMessageBox::No, QMessageBox::No)
                          ->exec();
         if (reply != QMessageBox::Yes) {
@@ -137,7 +142,7 @@ void ResourceDownloadDialog::initializeContainer()
     m_container = new PageContainer(this, {}, this);
     m_container->setSizePolicy(QSizePolicy::Policy::Preferred, QSizePolicy::Policy::Expanding);
     m_container->layout()->setContentsMargins(0, 0, 0, 0);
-    m_vertical_layout.addWidget(m_container);
+    m_verticalLayout.addWidget(m_container);
 
     m_container->addButtons(&m_buttons);
 
@@ -176,13 +181,15 @@ void ResourceDownloadDialog::confirm()
                 warnings = task->warnings();
             }
             if (warnings.count()) {
-                CustomMessageBox::selectable(this, tr("Warnings"), warnings.join('\n'), QMessageBox::Warning)->exec();
+                CustomMessageBox::selectable(this, tr("Warnings"), warnings.join('\n') + "\nThe mod may not work correctly without it.",
+                                             QMessageBox::Warning)
+                    ->exec();
             }
         });
 
         // Check for updates
         ProgressDialog progressDialog(this);
-        progressDialog.setSkipButton(true, tr("Abort"));
+        progressDialog.showSkipButton();
         progressDialog.setWindowTitle(tr("Checking for dependencies..."));
         auto ret = progressDialog.execWithTask(task.get());
 
@@ -194,7 +201,7 @@ void ResourceDownloadDialog::confirm()
         dependencyExtraInfo = task->getExtraInfo();
         for (const auto& dep : task->getDependecies()) {
             auto depExtra = dependencyExtraInfo.value(dep->pack->addonId.toString());
-            addResource(dep->pack, dep->version, "dependency", depExtra.required_by_ids.first());
+            addResource(dep->pack, dep->version, "dependency", depExtra.requiredByIds.first());
             depNames << dep->pack->name;
         }
     }
@@ -205,12 +212,14 @@ void ResourceDownloadDialog::confirm()
     });
     for (auto& task : selected) {
         auto extraInfo = dependencyExtraInfo.value(task->getPack()->addonId.toString());
-        confirmDialog->appendResource({ .name = task->getName(),
-                                        .filename = task->getFilename(),
-                                        .provider = ModPlatform::ProviderCapabilities::name(task->getProvider()),
-                                        .required_by = extraInfo.required_by_names,
-                                        .version_type = task->getVersion().version_type.toString(),
-                                        .enabled = !extraInfo.maybe_installed });
+        confirmDialog->appendResource({
+            .name = task->getName(),
+            .filename = task->getFilename(),
+            .provider = ModPlatform::ProviderCapabilities::name(task->getProvider()),
+            .required_by = extraInfo.requiredByNames,
+            .version_type = task->getVersion().versionType.toString(),
+            .enabled = !extraInfo.maybeInstalled,
+        });
     }
 
     if (confirmDialog->exec() != 0) {
@@ -242,13 +251,42 @@ ResourcePage* ResourceDownloadDialog::selectedPage()
     return result;
 }
 
-void ResourceDownloadDialog::addResource(ModPlatform::IndexedPack::Ptr pack,
+void ResourceDownloadDialog::addResource(const ModPlatform::IndexedPack::Ptr& pack,
                                          ModPlatform::IndexedVersion& ver,
                                          QString downloadReason,
                                          QString dependentOn)
 {
     removeResource(pack->name);
-    selectedPage()->addResourceToPage(pack, ver, getBaseModel(), std::move(downloadReason), std::move(dependentOn));
+    auto* model = getBaseModel();
+    auto* instance = dynamic_cast<MinecraftInstance*>(m_instance);
+    if (instance) {
+        ResourceFolderModel* targetModel = nullptr;
+        switch (pack->resourceType) {
+            case ModPlatform::ResourceType::Mod:
+                targetModel = instance->loaderModList();
+                break;
+            case ModPlatform::ResourceType::ResourcePack:
+                targetModel = instance->resourcePackList();
+                break;
+            case ModPlatform::ResourceType::ShaderPack:
+                targetModel = instance->shaderPackList();
+                break;
+            case ModPlatform::ResourceType::DataPack:
+                targetModel = instance->dataPackList();
+                break;
+                // case ModPlatform::ResourceType::World:
+                // targetModel = instance->worldList();
+            case ModPlatform::ResourceType::TexturePack:
+                targetModel = instance->texturePackList();
+                break;
+            default:
+                break;
+        }
+        if (targetModel != nullptr && targetModel->id() != model->id()) {
+            model = targetModel;
+        }
+    }
+    selectedPage()->addResourceToPage(pack, ver, model, std::move(downloadReason), std::move(dependentOn));
     setButtonStatus();
 }
 
@@ -314,7 +352,7 @@ void ResourceDownloadDialog::setResourceMetadata(const std::shared_ptr<Metadata:
     m_container->hidePageList();
     m_buttons.hide();
     auto* page = selectedPage();
-    page->openProject(meta->project_id);
+    page->openProject(meta->projectId);
 }
 
 GetModDependenciesTask::Ptr ResourceDownloadDialog::getModDependenciesTask()
@@ -340,14 +378,27 @@ ResourceDownloadDialog* ResourceDownloadDialog::createMod(QWidget* parent,
     auto* dialog = new ResourceDownloadDialog(parent, mods, instance, tr("mods"), "ModDownloadGeometry", suppressInitialSearch);
     QList<BasePage*> pages;
 
-    auto loaders = instance->getPackProfile()->getSupportedModLoaders().value_or(ModPlatform::ModLoaderTypes(0));
+    // need to load all resources for dependency task
+    auto* mInstance = instance;
+    if (mInstance) {
+        for (auto* model : mInstance->resourceLists()) {
+            if (model) {
+                if (model->empty()) {
+                    model->startWatching();
+                }
+            }
+        }
+    }
 
-    if (ModrinthAPI::validateModLoaders(loaders)) {
+    auto loaders = instance->getPackProfile()->getSupportedModLoaders();
+
+    if (std::ranges::any_of(loaders, [](const ModLoaderType loader) { return ModrinthAPI::get().supportsModLoader(loader); })) {
         auto* page = Modrinth::createModPage(dialog, *instance);
         page->setSuppressInitialSearch(suppressInitialSearch);
         pages.append(page);
     }
-    if (APPLICATION->capabilities() & Application::SupportsFlame && FlameAPI::validateModLoaders(loaders)) {
+    if (APPLICATION->capabilities() & Application::SupportsFlame &&
+        std::ranges::any_of(loaders, [](const ModLoaderType loader) { return FlameAPI::get().supportsModLoader(loader); })) {
         auto* flamePage = Flame::createModPage(dialog, *instance);
         flamePage->setSuppressInitialSearch(suppressInitialSearch);
         pages.append(flamePage);

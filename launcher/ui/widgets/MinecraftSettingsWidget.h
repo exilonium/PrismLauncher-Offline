@@ -36,17 +36,24 @@
 
 #pragma once
 
+#include <QList>
 #include <QWidget>
+#include <utility>
+
 #include "JavaSettingsWidget.h"
 #include "minecraft/MinecraftInstance.h"
+
+struct ModLoaderType;
+class QCheckBox;
 
 namespace Ui {
 class MinecraftSettingsWidget;
 }
 
 class MinecraftSettingsWidget : public QWidget {
+    Q_OBJECT
    public:
-    MinecraftSettingsWidget(MinecraftInstance* instance, QWidget* parent = nullptr);
+    explicit MinecraftSettingsWidget(MinecraftInstance* instance, QWidget* parent = nullptr);
     ~MinecraftSettingsWidget() override;
 
     void loadSettings();
@@ -54,9 +61,8 @@ class MinecraftSettingsWidget : public QWidget {
 
    private:
     void openGlobalSettings();
-    void updateAccountsMenu(SettingsObject& settings);
+    void updateAccountsMenu(SettingsObject& settings) const;
     bool isQuickPlaySupported();
-   private slots:
     void saveSelectedLoaders();
     void saveDataPacksPath();
     void selectDataPacksFolder();
@@ -68,4 +74,5 @@ class MinecraftSettingsWidget : public QWidget {
     Ui::MinecraftSettingsWidget* m_ui;
     JavaSettingsWidget* m_javaSettings = nullptr;
     bool m_quickPlaySingleplayer = false;
+    QList<std::pair<ModLoaderType, QCheckBox*>> m_loaderCheckBoxes;
 };
