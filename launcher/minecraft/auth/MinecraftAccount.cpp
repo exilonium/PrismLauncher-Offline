@@ -249,8 +249,8 @@ void MinecraftAccount::fillSession(AuthSessionPtr session)
     session->uuid = data.profileId();
     if (session->uuid.isEmpty())
         session->uuid = uuidFromUsername(session->player_name).toString(QUuid::Id128);
-    // 'legacy' or 'mojang', depending on account type
-    session->user_type = typeString();
+    // 'legacy', 'mojang', or 'msa', depending on account type
+    session->user_type = data.type == AccountType::Offline ? QStringLiteral("msa") : typeString();
     if (!session->access_token.isEmpty()) {
         session->session = "token:" + data.accessToken() + ":" + data.profileId();
     } else {
