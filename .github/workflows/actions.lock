@@ -44,8 +44,6 @@ workflows:
         - 'cachix/cachix-action@v18'
         - 'cachix/install-nix-action@v32.1.1'
         - 'determinatesystems/magic-nix-cache-action@v15'
-    '.github/workflows/publish.yml':
-        - 'vedantmgoyal9/winget-releaser@7bd472be23763def6e16bd06cc8b1cdfab0e2fd5'
     '.github/workflows/release.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/download-artifact@v8.0.2'
